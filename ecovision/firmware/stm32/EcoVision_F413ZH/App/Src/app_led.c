@@ -237,6 +237,41 @@ static bool show_ktv(uint16_t step)
     return send_dma(2U);
 }
 
+static bool show_fault_indicator(uint8_t base_level, uint8_t faults, uint8_t phase)
+{
+    /* Gentle breathing beacon on 2 opposite LEDs (0 and 8) so faults stay visible even when muted. */
+    const uint8_t tri = (phase < 16U) ? phase : (uint8_t)(31U - phase);
+    const uint8_t intensity = (uint8_t)(6U + tri * 2U);
+    uint8_t g = 0U, r = intensity, b = 0U;
+    if ((faults & (uint8_t)TTS_FAULT_LOCAL_LOCK) != 0U)
+    {
+        g = 0U; /* Pure red for LOCAL_OFF emergency lock */
+    }
+    else if ((faults & (uint8_t)TTS_FAULT_AIR_POOR) != 0U)
+    {
+        g = (uint8_t)(intensity / 4U); /* Red-orange for poor air quality */
+    }
+    else
+    {
+        g = (uint8_t)(intensity / 2U); /* Amber for vision/sensor fault */
+    }
+    const uint8_t bg_g = levels[base_level][1];
+    const uint8_t bg_r = levels[base_level][0];
+    const uint8_t bg_b = levels[base_level][2];
+    for (unsigned led = 0U; led < LED_COUNT; ++led)
+    {
+        if (led == 0U || led == (LED_COUNT / 2U))
+        {
+            set_pixel_grb(led, g, r, b);
+        }
+        else
+        {
+            set_pixel_grb(led, bg_g, bg_r, bg_b);
+        }
+    }
+    return send_dma(base_level);
+}
+
 void AppLed_Run(UART_HandleTypeDef *console)
 {
     /* Let the heartbeat task finish the boot log on USART3. */
@@ -400,10 +435,14 @@ void AppLed_Run(UART_HandleTypeDef *console)
                 ?CONTROL_FAN_MAX:next.fan_level;
             uint8_t led_level=next.led?2U:0U;
             static uint8_t prev_scene=0U;
+            static bool prev_fault_visual=false;
+            static uint8_t fault_phase=0U;
             if (!next.led || next.mode != CONTROL_REMOTE) led_scene = LED_SCENE_WARM;
             bool fan_ok=AppFan_GetLevel()==fan_level || AppFan_SetLevel(fan_level);
             bool led_ok=true;
             uint8_t active_scene = next.led ? (uint8_t)led_scene : 0U;
+            uint8_t active_faults = AppTts_GetActiveFaults();
+            bool fault_visual = (active_scene == LED_SCENE_WARM) && (active_faults != 0U);
             if (active_scene == LED_SCENE_KTV) {
                 if (prev_scene != LED_SCENE_KTV || (uint32_t)(now - anim_at) >= 40U) {
                     anim_at = now;
@@ -420,10 +459,18 @@ void AppLed_Run(UART_HandleTypeDef *console)
                 if (prev_scene != LED_SCENE_WHITE || AppLed_GetLevel() != led_level) {
                     led_ok = show_white();
                 }
-            } else if (prev_scene != LED_SCENE_WARM || AppLed_GetLevel() != led_level) {
+            } else if (fault_visual) {
+                if (!prev_fault_visual || prev_scene != LED_SCENE_WARM ||
+                    AppLed_GetLevel() != led_level || (uint32_t)(now - anim_at) >= 60U) {
+                    anim_at = now;
+                    fault_phase = (uint8_t)((fault_phase + 1U) & 31U);
+                    led_ok = show_fault_indicator(led_level, active_faults, fault_phase);
+                }
+            } else if (prev_fault_visual || prev_scene != LED_SCENE_WARM || AppLed_GetLevel() != led_level) {
                 led_ok = show_level(led_level);
             }
             prev_scene = active_scene;
+            prev_fault_visual = fault_visual;
             if(!fan_ok || !led_ok) {
                 AppLog_Printf("[CTRL] actuator write failed; safety OFF and reset\r\n");
                 (void)AppFan_SetLevel(0U);(void)show_level(0U);

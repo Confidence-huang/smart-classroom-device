@@ -476,6 +476,8 @@ void AppNet_Run(void *argument) {
   stage("AT_WAIT");
   if(!find_at()){AppLog_Printf("[NET] AT no response UART6 PG14/PG9\r\n");goto backoff;}
   if(!simple("ATE0")||!simple("AT+CMEE=2")||!simple("AT+QURCCFG=\"urcport\",\"uart1\""))goto backoff;
+  /* Lock consistent classroom speaker volume (0..5) once AT link is ready. */
+  (void)transaction("AT+CLVL=4",NULL,1500U);
   modem_at_ready=true;
   (void)service_tts();
   stage("SIM_CHECK");

@@ -4,6 +4,12 @@
 
 ## 当前快照
 
+- 2026-11-28 整机显示、声光联动与 SGP30 自恢复优化：
+  - **LCD 状态栏与 SPI 提速减负**（`lcd_view.h/c`、`app_lcd.c`）：底部新增全宽状态栏（`AUTO`/`REM`/`LOCK`、风扇档位 `F:0..5`、灯光状态 `L:0/1`、语音 `TTS`/`MUTE`）；`SPI1` 提速至 `12 MHz`（`PRESCALER_8`，ST7735S 规格上限内提速 2×），并加入帧缓冲 FNV-1a 脏帧校验跳过无变化整屏重刷；
+  - **声光联动告警与音量锁定**（`app_led.c`、`app_tts.h/c`、`app_net.c`）：WS281x 灯环在 `LOCAL_OFF`（红灯双点慢呼吸）、空气 `POOR`（橙红双点提示）及视觉/传感器故障（琥珀双点提示）时保持醒目灯效，静音期间依然可视且不干扰用户主动选择的 `7`/`8`/`9` 灯效；EC200U AT 就绪后显式锁定扬声器音量 `AT+CLVL=4`；
+  - **SGP30 单芯片自恢复与运行期基线恢复**（`app_sgp30.h/c`、`app_environment.c`）：新增 `Sgp30_SoftReset`（I²C General Call `0x00 -> 0x06`）、`Sgp30_GetBaseline`（`0x2015`）与 `Sgp30_SetBaseline`（`0x201E`，按 Sensirion 规范先 TVOC 后 eCO₂）；单芯片连续 5 次故障自动软复位重初始化，并每 5 分钟缓存有效基线、软复位重初始化后自动回写恢复，避免丢失校准基线；
+  - 9 组 C 主机单测（含新增 LCD 状态栏、SGP30 基线/软复位测试）、`test_led_task_exit.py` 及 18 项契约全通过，AC6 74 对象 0 警告构建（HEX SHA256 `906da48bbec3086fd5a0ab6d6d5c96e84bbdeb0155c04ebc9cb4b83a87777f5e`，保留 `0x08160000` 私有配置），ST-Link 烧录并经 `COM4` 25 s 实测 LCD、AHT20、BH1750、SGP30（湿度补偿 + `valid=1`）、K230 与 IWDG 5 任务看门狗均正常。
+
 - 2026-11-28 EC200U 中文语音播报（云端/手机指令反馈、红外遥控反馈与持续故障重复警告）：
   - 新增纯 C11 编解码与优先级调度引擎 `tts_codec.h/c` 与线程安全封装 `app_tts.h/c`（`AT+QTTS=1,"<UCS2-BE-HEX>"`），由 `networkTask` 唯一独占 `USART6` 调度，不阻塞 MQTT/控制环路，断网 `OFFLINE` 回退期间只要模块 AT 就绪仍支持本地语音播报；
   - **云端/手机远程指令反馈**（`app_net.c`）：`finish_command()` 应用成功后自动对比前后状态，播报精确的风扇档位、灯光开关、模拟空调温度（16–30 °C/关）或恢复自动节能模式；

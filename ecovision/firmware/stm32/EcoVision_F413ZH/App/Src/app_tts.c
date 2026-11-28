@@ -56,6 +56,24 @@ bool AppTts_ToggleMute(void)
     return muted;
 }
 
+bool AppTts_IsMuted(void)
+{
+    bool muted = false;
+    taskENTER_CRITICAL();
+    muted = tts_policy.muted;
+    taskEXIT_CRITICAL();
+    return muted;
+}
+
+uint8_t AppTts_GetActiveFaults(void)
+{
+    uint8_t faults = 0U;
+    taskENTER_CRITICAL();
+    faults = tts_policy.active_faults;
+    taskEXIT_CRITICAL();
+    return faults;
+}
+
 bool AppTts_PollDispatch(bool modem_playing, TtsDispatch *out)
 {
     if (!out)

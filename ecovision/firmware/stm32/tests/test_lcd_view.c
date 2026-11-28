@@ -57,7 +57,15 @@ int main(void) {
     assert(memcmp(previous,guarded+1,LCD_VIEW_BYTES)!=0);
     env.temp_x100=-40;env.humi_x100=10000;env.light_raw16=65535;
     assert(LcdView_RenderDashboard(guarded+1,LCD_VIEW_BYTES,true,true,20,0xffffffffU,&env));
+    memcpy(previous,guarded+1,LCD_VIEW_BYTES);
+    LcdView_SetSystemState("REMOTE",3U,true,false);
+    assert(LcdView_RenderDashboard(guarded+1,LCD_VIEW_BYTES,true,true,20,0xffffffffU,&env));
+    assert(memcmp(previous,guarded+1,LCD_VIEW_BYTES)!=0);
+    memcpy(previous,guarded+1,LCD_VIEW_BYTES);
+    LcdView_SetSystemState("LOCAL_OFF",0U,false,true);
+    assert(LcdView_RenderDashboard(guarded+1,LCD_VIEW_BYTES,true,true,20,0xffffffffU,&env));
+    assert(memcmp(previous,guarded+1,LCD_VIEW_BYTES)!=0);
     assert(guarded[0]==0xA5 && guarded[LCD_VIEW_BYTES+1]==0xA5);
-    puts("PASS: LCD render bounds, valid zero, count 12, invalid placeholder, wait state, out-of-range suppression, 0..20 and uint32 seq");
+    puts("PASS: LCD render bounds, valid zero, count 12, invalid placeholder, wait state, out-of-range suppression, status bar, 0..20 and uint32 seq");
     return 0;
 }
