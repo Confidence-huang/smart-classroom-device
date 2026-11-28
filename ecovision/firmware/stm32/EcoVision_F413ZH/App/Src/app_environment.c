@@ -153,10 +153,16 @@ void AppEnvironment_Run(void *argument) {
         }
         if (sgp30_fail_streak>=5U && (uint32_t)(HAL_GetTick()-last_recover)>=5000U) {
             sgp30_fail_streak=0U;
-            last_recover=HAL_GetTick();
-            (void)Sgp30_SoftReset(&hi2c1);
+            /* Never broadcast I2C General Call (0x00/0x06) on shared I2C1 (can reset AHT20/BH1750).
+             * Re-init only SGP30 context, or recover I2C1 only if the bus is actually stuck BUSY. */
+            if (__HAL_I2C_GET_FLAG(&hi2c1,I2C_FLAG_BUSY)!=RESET) {
+                i2c1_recover_bus();
+                last_recover=HAL_GetTick();
+                initialized=false;
+                memset(&bh1750,0,sizeof bh1750);
+            }
             memset(&sgp30,0,sizeof sgp30);
-            AppLog_Printf("[AIR] SGP30 single-chip soft reset triggered\r\n");
+            AppLog_Printf("[AIR] SGP30 context reset (safe shared-bus recovery)\r\n");
         }
         Bh1750_Sample light={0};
         next.light_error=Bh1750_Poll(&bh1750,&hi2c1,&light);
