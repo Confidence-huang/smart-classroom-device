@@ -264,13 +264,23 @@ static bool publish_ack(const ReceivedCommand *item, const ControlOutput *output
   const char *status=!strcmp(reason,"OK")?"AC_ACCEPTED":!strcmp(reason,"AC_UNCONFIRMED")?"AC_UNKNOWN":"REJECTED";
   char received_at[16]="null";
   if(item->utc)(void)snprintf(received_at,sizeof received_at,"%lu",(unsigned long)item->utc);
+  char ac_temp_field[24]="";
+  if(!item->command.ac_mode_version || item->command.ac_temp_c>=0) {
+   (void)snprintf(ac_temp_field,sizeof ac_temp_field,",\"ac_temp_c\":%u",
+                  item->command.ac_temp_c<0?0U:(unsigned)item->command.ac_temp_c);
+  }
+  char ac_mode_field[24]="";
+  if(item->command.ac_mode_version && (item->command.ac_mode==1U || item->command.ac_mode==2U)) {
+   (void)snprintf(ac_mode_field,sizeof ac_mode_field,",\"ac_mode\":\"%s\"",
+                  item->command.ac_mode==2U?"HEAT":"COOL");
+  }
   int size=snprintf(payload,sizeof payload,
     "{\"v\":\"%s\",\"device_id\":\"%s\",\"boot_id\":\"%s\",\"cmd_id\":\"%s\","
     "\"status\":\"%s\",\"reason\":\"%s\",\"received_at\":%s,\"uptime_ms\":%lu,"
-    "\"control_epoch\":%lu,\"ac_temp_c\":%u}",
-    NET_WIRE_AC_DEMO,config.device,boot,item->command.id,status,reason,received_at,
+    "\"control_epoch\":%lu%s%s}",
+    item->command.ac_mode_version?NET_WIRE_AC_MODE:NET_WIRE_AC_DEMO,config.device,boot,item->command.id,status,reason,received_at,
     (unsigned long)item->tick,(unsigned long)output->control_epoch,
-    item->command.ac_temp_c<0?0U:(unsigned)item->command.ac_temp_c);
+    ac_temp_field,ac_mode_field);
   return size>0 && (size_t)size<sizeof payload && publish(ack_topic,payload,false);
  }
  /* Correlate with the request schema, even on an upgraded board serving a legacy client. */
@@ -352,10 +362,16 @@ static bool finish_command(bool *refresh) {
   }
   AppTts_SpeakAction(&tts,true);
  } else if(reply.result==CONTROL_AC_ACCEPTED) {
+  bool ac_on_now=false;uint8_t ac_temp_now=26U,ac_mode_now=1U;
+  AppControl_GetAcState(&ac_on_now,&ac_temp_now,&ac_mode_now);
   TtsActionRequest tts={
    .type=TTS_ACT_REMOTE_AC,
-   .value=working.command.ac_temp_c<0?0U:(uint8_t)working.command.ac_temp_c
+   .value=working.command.ac_temp_c<0?0xFFU:(uint8_t)working.command.ac_temp_c,
+   .aux=working.command.ac_mode?working.command.ac_mode:ac_mode_now
   };
+  AppTts_SpeakAction(&tts,true);
+ } else if(reply.result==CONTROL_LOCAL_LOCKED) {
+  TtsActionRequest tts={.type=TTS_ACT_IR_LOCKED};
   AppTts_SpeakAction(&tts,true);
  }
  return publish_ack(&working,&reply.output,reason);
@@ -411,7 +427,9 @@ static bool service_commands(bool *refresh) {
 
  ControlCommand request={.epoch=cmd->epoch,.expires_at=expires_tick,.hold_s=cmd->hold_s,
                          .fan_level=cmd->hold_s?(uint8_t)cmd->fan_level:CONTROL_FAN_OFF,.led=cmd->led==1,
-                         .ac_demo=cmd->ac_version,.ac_temp_c=cmd->ac_temp_c<0?0U:(uint8_t)cmd->ac_temp_c};
+                         .ac_demo=cmd->ac_version,
+                         .ac_temp_c=cmd->ac_temp_c<0?0xFFU:(uint8_t)cmd->ac_temp_c,
+                         .ac_mode=cmd->ac_mode};
  memcpy(request.id,cmd->id,sizeof request.id);
  if(!AppControl_Queue(&request))return publish_ack(&working,&current,"BUSY");
  working_prev_fan=current.fan_level;
@@ -523,6 +541,7 @@ void AppNet_Run(void *argument) {
    sample.hold_remaining_s=control.hold_remaining_s;
    /* One applied snapshot avoids mixing pre/post LOCAL_OFF driver values. */
    sample.ac_demo_ready=config.remote_enabled && AppAcDemo_Ready();
+   AppControl_GetAcState(&sample.ac_on,&sample.ac_temp_c,&sample.ac_mode);
    sample.fan_level=control.fan_level;sample.led=control.led;
    sample.occupancy=(uint8_t)control.occupancy;
    sample.local_off=control.mode==CONTROL_LOCAL_OFF;sample.control_epoch=control.control_epoch;
@@ -546,8 +565,11 @@ void AppNet_Run(void *argument) {
     if(command_subscribed && (!drain_online_uart() || !service_commands(&refresh)))goto backoff;
     if(!service_tts())goto backoff;
     ControlOutput latest;AppControl_GetSnapshot(&latest);
+    bool ac_on_now=false;uint8_t ac_temp_now=26U,ac_mode_now=1U;
+    AppControl_GetAcState(&ac_on_now,&ac_temp_now,&ac_mode_now);
     if(refresh || latest.mode!=control.mode || latest.control_epoch!=control.control_epoch ||
-       latest.fan_level!=control.fan_level || latest.led!=control.led)break;
+       latest.fan_level!=control.fan_level || latest.led!=control.led ||
+       ac_on_now!=sample.ac_on || ac_temp_now!=sample.ac_temp_c || ac_mode_now!=sample.ac_mode)break;
     network_delay(20U);
    }
   }

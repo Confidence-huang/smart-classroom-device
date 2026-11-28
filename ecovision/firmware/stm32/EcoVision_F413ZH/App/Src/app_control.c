@@ -69,9 +69,11 @@ static struct {
     AcInterval hot, humid, cool, fault;
     uint32_t manual_at, epoch;
     bool manual, may_be_on, vacancy_attempted;
+    uint8_t setpoint_c, mode;
     bool fresh_temperature, fresh_positive;
     int32_t temperature_x100, humidity_x100;
 } ac;
+static uint8_t ir_ac_setpoint = AC_SETPOINT_C;
 
 void AppControl_Init(void) {
 #ifdef ECOVISION_DAYLIGHT_SHADOW
@@ -84,6 +86,9 @@ void AppControl_Init(void) {
     memset(last_link,0,sizeof last_link);memset(last_boot,0,sizeof last_boot);
     have_seq=false;last_errors=0;last_rejected=0;last_invalid_frames=0;
     memset(&ac,0,sizeof ac);
+    ac.setpoint_c=AC_SETPOINT_C;
+    ac.mode=1U;
+    ir_ac_setpoint=AC_SETPOINT_C;
 }
 
 bool AppControl_Queue(const ControlCommand *new_command) {
@@ -191,9 +196,19 @@ static AcModuleResult ac_send(uint8_t temperature,const char *trigger) {
     /* A lost ACK may mean ON was sent. Remember that possibility until OFF is acknowledged. */
     if(result==AC_MODULE_ACK)ac.may_be_on=temperature!=0U;
     if(result==AC_MODULE_UNKNOWN && temperature!=0U)ac.may_be_on=true;
+    if(result!=AC_MODULE_REJECTED && temperature>=16U)ac.setpoint_c=temperature;
     const char *status=result==AC_MODULE_ACK?"MODULE_ACK":
                        result==AC_MODULE_REJECTED?"MODULE_REJECTED":"MODULE_UNKNOWN";
     AppLog_Printf("[AC] %s set=%u %s\r\n",trigger,(unsigned)temperature,status);
+    return result;
+}
+
+static AcModuleResult ac_send_mode(uint8_t mode,const char *trigger) {
+    AcModuleResult result=AppAcDemo_SendMode(mode);
+    if(result!=AC_MODULE_REJECTED && (mode==1U || mode==2U))ac.mode=mode;
+    const char *status=result==AC_MODULE_ACK?"MODULE_ACK":
+                       result==AC_MODULE_REJECTED?"MODULE_REJECTED":"MODULE_UNKNOWN";
+    AppLog_Printf("[AC] %s mode=%s %s\r\n",trigger,mode==2U?"HEAT":"COOL",status);
     return result;
 }
 
@@ -241,7 +256,18 @@ void AppControl_PublishApplied(const ControlOutput *output) {
     if(command_state==COMMAND_WRITING && reply.result==CONTROL_AC_ACCEPTED) {
         if((int32_t)(now-command.expires_at)>=0)reply.result=CONTROL_EXPIRED;
         else {
-            AcModuleResult result=ac_send(command.ac_temp_c,"MANUAL");
+            AcModuleResult result=AC_MODULE_ACK;
+            if(command.ac_mode==1U || command.ac_mode==2U) {
+                AcModuleResult mode_res=ac_send_mode(command.ac_mode,"MANUAL");
+                if(mode_res==AC_MODULE_REJECTED)result=AC_MODULE_REJECTED;
+                else if(mode_res==AC_MODULE_UNKNOWN && result==AC_MODULE_ACK)result=AC_MODULE_UNKNOWN;
+            }
+            if(command.ac_temp_c!=0xFFU) {
+                AcModuleResult temp_res=ac_send(command.ac_temp_c,"MANUAL");
+                if(temp_res!=AC_MODULE_REJECTED && command.ac_temp_c>=16U)ir_ac_setpoint=command.ac_temp_c;
+                if(temp_res==AC_MODULE_REJECTED)result=AC_MODULE_REJECTED;
+                else if(temp_res==AC_MODULE_UNKNOWN && result==AC_MODULE_ACK)result=AC_MODULE_UNKNOWN;
+            }
             manual_sent=true;
             if(result==AC_MODULE_REJECTED)reply.result=CONTROL_AC_REJECTED;
             if(result==AC_MODULE_UNKNOWN)reply.result=CONTROL_AC_UNKNOWN;
@@ -299,11 +325,23 @@ void AppControl_SafetyOff(void) {
     taskEXIT_CRITICAL();
 }
 
-static uint8_t ir_ac_setpoint = AC_SETPOINT_C;
 static uint8_t last_ir_ac_target = 0U;
+static uint8_t last_ir_ac_mode = 1U;
 
 uint8_t AppControl_GetLastIrAcTarget(void) {
     return last_ir_ac_target;
+}
+
+uint8_t AppControl_GetLastIrAcMode(void) {
+    return last_ir_ac_mode;
+}
+
+void AppControl_GetAcState(bool *on, uint8_t *temp_c, uint8_t *mode) {
+    taskENTER_CRITICAL();
+    if (on) *on = ac.may_be_on;
+    if (temp_c) *temp_c = ac.setpoint_c ? ac.setpoint_c : AC_SETPOINT_C;
+    if (mode) *mode = (ac.mode == 2U) ? 2U : 1U;
+    taskEXIT_CRITICAL();
 }
 
 bool AppControl_IsLocalLocked(void) {
@@ -317,7 +355,9 @@ bool AppControl_IsLocalLocked(void) {
 bool AppControl_ApplyLocalIr(uint8_t cmd) {
     uint32_t now = HAL_GetTick();
     bool ac_action = false;
+    bool ac_mode_action = false;
     uint8_t ac_target = 0U;
+    uint8_t ac_mode_target = ac.mode == 2U ? 2U : 1U;
     bool handled = false;
     bool locked = false;
 
@@ -373,11 +413,15 @@ bool AppControl_ApplyLocalIr(uint8_t cmd) {
             if (fan > 0U) --fan;
             handled = Control_Request(&policy, now, epoch, 120U, fan, led);
             break;
-        case 0x0DU: /* C */
-        case 0x5AU: /* 6: AC toggle */
+        case 0x0DU: /* C: AC toggle ON/OFF */
             handled = true;
             ac_action = true;
             ac_target = ac.may_be_on ? 0U : ir_ac_setpoint;
+            break;
+        case 0x5AU: /* 6: AC mode toggle COOL/HEAT */
+            handled = true;
+            ac_mode_action = true;
+            ac_mode_target = (ac.mode == 2U) ? 1U : 2U;
             break;
         case 0x09U: /* >>| : AC temp +1 */
             if (ir_ac_setpoint < 30U) ++ir_ac_setpoint;
@@ -407,9 +451,14 @@ bool AppControl_ApplyLocalIr(uint8_t cmd) {
     }
     if (ac_action) {
         last_ir_ac_target = ac_target;
+        last_ir_ac_mode = ac.mode == 2U ? 2U : 1U;
     }
-    if (ac_action && AppAcDemo_Ready()) {
-        AcModuleResult res = ac_send(ac_target, "IR_LOCAL");
+    if (ac_mode_action) {
+        last_ir_ac_mode = ac_mode_target;
+    }
+    if ((ac_action || ac_mode_action) && AppAcDemo_Ready()) {
+        AcModuleResult res = ac_mode_action ? ac_send_mode(ac_mode_target, "IR_LOCAL")
+                                            : ac_send(ac_target, "IR_LOCAL");
         if (res != AC_MODULE_REJECTED) {
             ac.manual = true;
             ac.manual_at = now;

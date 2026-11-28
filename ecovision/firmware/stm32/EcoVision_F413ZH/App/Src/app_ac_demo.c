@@ -86,11 +86,11 @@ bool AppAcDemo_Ready(void)
     return ready;
 }
 
-AcModuleResult AppAcDemo_Send(uint8_t temperature_c)
+static AcModuleResult send_demo_frame(uint8_t cmd, uint8_t param)
 {
     /* The output task only sends the fixed demo frame. Its stack need not hold a raw receive buffer. */
     uint16_t timings[IR_PULSE_DEMO_LENGTH];
-    if (!ready || !IrPulse_EncodeDemoTimings(temperature_c ? 1U : 2U, temperature_c, timings))
+    if (!ready || !IrPulse_EncodeDemoTimings(cmd, param, timings))
         return AC_MODULE_REJECTED;
 
     /* Each 51-span project waveform needs at most two bytes per span at 8 µs resolution. */
@@ -118,4 +118,16 @@ AcModuleResult AppAcDemo_Send(uint8_t temperature_c)
         reply[4] != 0x01 || reply[6] != sum_bytes(reply + 3, 3) || reply[7] != 0x16)
         return AC_MODULE_UNKNOWN;
     return reply[5] == 0 ? AC_MODULE_ACK : AC_MODULE_REJECTED;
+}
+
+AcModuleResult AppAcDemo_Send(uint8_t temperature_c)
+{
+    return send_demo_frame(temperature_c ? 1U : 2U, temperature_c);
+}
+
+AcModuleResult AppAcDemo_SendMode(uint8_t mode)
+{
+    if (mode != 1U && mode != 2U)
+        return AC_MODULE_REJECTED;
+    return send_demo_frame(3U, mode);
 }
