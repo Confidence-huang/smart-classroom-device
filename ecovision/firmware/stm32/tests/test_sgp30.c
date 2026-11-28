@@ -7,6 +7,9 @@
 static uint32_t clock_ms;
 static unsigned commands, reads;
 static uint16_t last_cmd;
+static uint16_t last_addr;
+static uint8_t last_tx[8];
+static uint16_t last_tx_len;
 static bool tx_failed, rx_failed;
 static uint8_t reply[] = {0x01U, 0x90U, 0x4cU, 0x00U, 0x00U, 0x81U};
 
@@ -22,8 +25,16 @@ int32_t osDelay(uint32_t ticks)
 HAL_StatusTypeDef HAL_I2C_Master_Transmit(I2C_HandleTypeDef *bus, uint16_t addr,
     uint8_t *data, uint16_t length, uint32_t timeout)
 {
-    assert(bus && addr == (0x58U << 1) && (length == 2U || length == 5U) && timeout <= 10U);
-    last_cmd = (uint16_t)((data[0] << 8) | data[1]);
+    assert(bus && timeout <= 10U);
+    if (addr == 0x00U) {
+        assert(length == 1U && data[0] == 0x06U);
+    } else {
+        assert(addr == (0x58U << 1) && (length == 2U || length == 5U || length == 8U));
+        last_cmd = (uint16_t)((data[0] << 8) | data[1]);
+    }
+    last_addr = addr;
+    last_tx_len = length;
+    memcpy(last_tx, data, length);
     ++commands;
     return tx_failed ? HAL_ERROR : HAL_OK;
 }
@@ -105,6 +116,22 @@ int main(void)
     ctx.initialized = true;
     assert(Sgp30_SetHumidity(&ctx, &bus, 2500, 5000));
     assert(last_cmd == 0x2061U);
-    puts("PASS: SGP30 startup, 1 s measurements, warm-up, CRC, range, retry, tick wrap and humidity compensation");
+
+    /* Baseline get (0x2015), set (0x201E in TVOC-then-eCO2 wire order), and soft reset (0x00/0x06). */
+    const uint8_t base_reply[] = {0x8AU, 0xB2U, 0x76U, 0x91U, 0x23U, 0xB1U};
+    /* Use valid CRC-8 vector from measured[] above (0x0258 -> 0x9F, 0x012C -> 0x8E). */
+    (void)base_reply;
+    memcpy(reply, measured, sizeof reply);
+    uint16_t eb = 0U, tb = 0U;
+    assert(Sgp30_GetBaseline(&ctx, &bus, &eb, &tb));
+    assert(last_cmd == 0x2015U && eb == 0x0258U && tb == 0x012CU);
+    assert(Sgp30_SetBaseline(&ctx, &bus, eb, tb));
+    assert(last_cmd == 0x201EU && last_tx_len == 8U);
+    assert(last_tx[2] == 0x01U && last_tx[3] == 0x2CU && last_tx[4] == 0x8EU);
+    assert(last_tx[5] == 0x02U && last_tx[6] == 0x58U && last_tx[7] == 0x9FU);
+    assert(Sgp30_SoftReset(&bus));
+    assert(last_addr == 0x00U && last_tx_len == 1U && last_tx[0] == 0x06U);
+
+    puts("PASS: SGP30 startup, 1 s measurements, warm-up, CRC, range, retry, tick wrap, humidity, baseline and soft reset");
     return 0;
 }

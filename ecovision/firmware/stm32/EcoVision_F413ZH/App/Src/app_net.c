@@ -187,6 +187,13 @@ static int probe_at(void *context,uint32_t baud) {
  (void)context;if(!configure_at_rate(baud))return -4;
  uint32_t before=received_bytes;
  int result=transaction("AT",NULL,1800U);
+ if(result==-2 && baud==115200U) {
+  /* If MCU reset occurred mid-QMTPUBEX '>' data prompt, send ESC (0x1B) to abort prompt. */
+  static const uint8_t esc_abort[2]={0x1BU,'\r'};
+  (void)transmit(esc_abort,sizeof esc_abort);
+  network_delay(120U);
+  result=transaction("AT",NULL,1800U);
+ }
  AppLog_Printf("[NET] AT probe baud=%lu result=%d rx_bytes=%lu rx_pin=%u\r\n",(unsigned long)baud,result,(unsigned long)(received_bytes-before),(unsigned)HAL_GPIO_ReadPin(GPIOG,GPIO_PIN_9));
  return result;
 }
@@ -476,6 +483,8 @@ void AppNet_Run(void *argument) {
   stage("AT_WAIT");
   if(!find_at()){AppLog_Printf("[NET] AT no response UART6 PG14/PG9\r\n");goto backoff;}
   if(!simple("ATE0")||!simple("AT+CMEE=2")||!simple("AT+QURCCFG=\"urcport\",\"uart1\""))goto backoff;
+  /* Lock consistent classroom speaker volume (0..5) once AT link is ready. */
+  (void)transaction("AT+CLVL=4",NULL,1500U);
   modem_at_ready=true;
   (void)service_tts();
   stage("SIM_CHECK");

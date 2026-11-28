@@ -129,3 +129,57 @@ bool Sgp30_SetHumidity(const Sgp30_Context *ctx, I2C_HandleTypeDef *bus, int32_t
     (void)osKernelRestoreLock(lock);
     return st == HAL_OK;
 }
+
+bool Sgp30_GetBaseline(const Sgp30_Context *ctx, I2C_HandleTypeDef *bus, uint16_t *eco2_base, uint16_t *tvoc_base)
+{
+    if (!ctx || !bus || !ctx->initialized || !eco2_base || !tvoc_base) return false;
+    uint8_t cmd[2] = {0x20U, 0x15U};
+    uint8_t data[6] = {0};
+    int32_t lock = osKernelLock();
+    HAL_StatusTypeDef tx = HAL_I2C_Master_Transmit(bus, SGP30_HAL_ADDRESS, cmd,
+                                                   sizeof cmd, SGP30_IO_TIMEOUT_MS);
+    (void)osKernelRestoreLock(lock);
+    if (tx != HAL_OK) return false;
+    if (osDelay(SGP30_WAIT_TICKS) != osOK) return false;
+    lock = osKernelLock();
+    HAL_StatusTypeDef rx = HAL_I2C_Master_Receive(bus, SGP30_HAL_ADDRESS, data,
+                                                  sizeof data, SGP30_IO_TIMEOUT_MS);
+    (void)osKernelRestoreLock(lock);
+    if (rx != HAL_OK) return false;
+    if (Environment_Crc8(data, 2U) != data[2] || Environment_Crc8(data + 3, 2U) != data[5])
+        return false;
+    *eco2_base = (uint16_t)((data[0] << 8) | data[1]);
+    *tvoc_base = (uint16_t)((data[3] << 8) | data[4]);
+    return true;
+}
+
+bool Sgp30_SetBaseline(const Sgp30_Context *ctx, I2C_HandleTypeDef *bus, uint16_t eco2_base, uint16_t tvoc_base)
+{
+    if (!ctx || !bus || !ctx->initialized) return false;
+    /* SGP30 datasheet: set_baseline argument order is TVOC baseline first, then eCO2 baseline. */
+    uint8_t frame[8];
+    frame[0] = 0x20U;
+    frame[1] = 0x1EU;
+    frame[2] = (uint8_t)(tvoc_base >> 8);
+    frame[3] = (uint8_t)(tvoc_base & 0xFFU);
+    frame[4] = Environment_Crc8(frame + 2, 2U);
+    frame[5] = (uint8_t)(eco2_base >> 8);
+    frame[6] = (uint8_t)(eco2_base & 0xFFU);
+    frame[7] = Environment_Crc8(frame + 5, 2U);
+    int32_t lock = osKernelLock();
+    HAL_StatusTypeDef st = HAL_I2C_Master_Transmit(bus, SGP30_HAL_ADDRESS, frame,
+                                                   sizeof frame, SGP30_IO_TIMEOUT_MS);
+    (void)osKernelRestoreLock(lock);
+    return st == HAL_OK;
+}
+
+bool Sgp30_SoftReset(I2C_HandleTypeDef *bus)
+{
+    if (!bus) return false;
+    uint8_t cmd = 0x06U;
+    int32_t lock = osKernelLock();
+    HAL_StatusTypeDef st = HAL_I2C_Master_Transmit(bus, 0x00U, &cmd, 1U, SGP30_IO_TIMEOUT_MS);
+    (void)osKernelRestoreLock(lock);
+    (void)osDelay(SGP30_WAIT_TICKS);
+    return st == HAL_OK;
+}

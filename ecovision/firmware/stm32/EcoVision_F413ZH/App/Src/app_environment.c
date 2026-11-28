@@ -94,7 +94,10 @@ void AppEnvironment_Run(void *argument) {
     uint32_t previous_log=HAL_GetTick()-5000U;
     uint32_t last_recover=HAL_GetTick()-5000U;
     uint32_t last_hum_comp=HAL_GetTick()-60000U;
-    unsigned bus_fail_streak=0U;
+    uint32_t last_baseline_save=HAL_GetTick();
+    unsigned bus_fail_streak=0U, sgp30_fail_streak=0U;
+    bool have_baseline=false, baseline_restore_pending=false;
+    uint16_t saved_eco2_base=0U, saved_tvoc_base=0U;
     if(__HAL_I2C_GET_FLAG(&hi2c1,I2C_FLAG_BUSY)!=RESET) {
         i2c1_recover_bus();
         last_recover=HAL_GetTick();
@@ -103,21 +106,59 @@ void AppEnvironment_Run(void *argument) {
         AppHealth_Beat(HEALTH_ENVIRONMENT);
         EnvironmentSnapshot next;memset(&next,0,sizeof next);
         Sgp30_Sample air={0};
+        bool sgp30_was_init=sgp30.initialized;
         next.air_status=Sgp30_Poll(&sgp30,&hi2c1,&air);
+        if (!sgp30_was_init && sgp30.initialized && have_baseline) {
+            baseline_restore_pending=true;
+        }
+        if (baseline_restore_pending && sgp30.initialized) {
+            if (Sgp30_SetBaseline(&sgp30,&hi2c1,saved_eco2_base,saved_tvoc_base)) {
+                baseline_restore_pending=false;
+                AppLog_Printf("[AIR] SGP30 baseline restored eco2=0x%04X tvoc=0x%04X\r\n",
+                    (unsigned)saved_eco2_base,(unsigned)saved_tvoc_base);
+            }
+        }
         if (next.air_status==SGP30_OK) {
+            sgp30_fail_streak=0U;
             next.air_valid=true;
             next.air_sampled_at=HAL_GetTick();
             next.eco2_ppm=(uint16_t)median3_push(&eco2_flt,(int32_t)air.eco2_ppm);
             next.tvoc_ppb=(uint16_t)median3_push(&tvoc_flt,(int32_t)air.tvoc_ppb);
+            if ((uint32_t)(next.air_sampled_at-last_baseline_save)>=300000U) {
+                uint16_t eb=0U, tb=0U;
+                if (Sgp30_GetBaseline(&sgp30,&hi2c1,&eb,&tb)) {
+                    saved_eco2_base=eb;saved_tvoc_base=tb;have_baseline=true;
+                    last_baseline_save=next.air_sampled_at;
+                    AppLog_Printf("[AIR] SGP30 baseline cached eco2=0x%04X tvoc=0x%04X\r\n",
+                        (unsigned)eb,(unsigned)tb);
+                }
+            }
         } else if (next.air_status==SGP30_BAD_CRC && latest.air_valid &&
                    (uint32_t)(HAL_GetTick()-latest.air_sampled_at)<10000U) {
+            ++sgp30_fail_streak;
             next.air_valid=true;
             next.air_sampled_at=latest.air_sampled_at;
             next.eco2_ppm=latest.eco2_ppm;
             next.tvoc_ppb=latest.tvoc_ppb;
-        } else if (next.air_status!=SGP30_BAD_CRC) {
-            median3_reset(&eco2_flt);
-            median3_reset(&tvoc_flt);
+        } else {
+            if (next.air_status==SGP30_IO_ERROR || next.air_status==SGP30_BAD_CRC) {
+                ++sgp30_fail_streak;
+            } else {
+                sgp30_fail_streak=0U;
+            }
+            if (next.air_status!=SGP30_BAD_CRC) {
+                median3_reset(&eco2_flt);
+                median3_reset(&tvoc_flt);
+            }
+        }
+        if (sgp30_fail_streak>=10U) {
+            sgp30_fail_streak=0U;
+            /* Never reset I2C1 or touch AHT20/BH1750 when only SGP30 fails; preserve last_raw for logs. */
+            sgp30.initialized=false;
+            sgp30.attempted=false;
+            AppLog_Printf("[AIR] SGP30 re-init after 10x error (last_raw=%02X%02X%02X_%02X%02X%02X)\r\n",
+                sgp30.last_raw[0],sgp30.last_raw[1],sgp30.last_raw[2],
+                sgp30.last_raw[3],sgp30.last_raw[4],sgp30.last_raw[5]);
         }
         Bh1750_Sample light={0};
         next.light_error=Bh1750_Poll(&bh1750,&hi2c1,&light);

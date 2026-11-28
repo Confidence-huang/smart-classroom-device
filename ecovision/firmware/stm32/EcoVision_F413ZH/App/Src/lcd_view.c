@@ -32,8 +32,17 @@ static void text(uint8_t *pixels,unsigned x,unsigned y,const char *s,unsigned sc
     }
 }
 static char network_state[13]="NOTINIT";
+static char system_mode[12]="";
+static uint8_t system_fan;
+static bool system_led,system_muted;
 void LcdView_SetNetworkState(const char *state) {
     (void)snprintf(network_state,sizeof network_state,"%.12s",state?state:"UNKNOWN");
+}
+void LcdView_SetSystemState(const char *mode,uint8_t fan_level,bool led_on,bool tts_muted) {
+    (void)snprintf(system_mode,sizeof system_mode,"%.11s",mode?mode:"");
+    system_fan=fan_level;
+    system_led=led_on;
+    system_muted=tts_muted;
 }
 bool LcdView_Render(uint8_t *pixels,size_t size,bool linked,bool valid,uint8_t count,uint32_t seq) {
     return LcdView_RenderDashboard(pixels,size,linked,valid,count,seq,0);
@@ -67,26 +76,39 @@ bool LcdView_RenderDashboard(uint8_t *pixels,size_t size,bool linked,bool valid,
     char line[32];
     if(good) (void)snprintf(line,sizeof line,"PEOPLE: %u",(unsigned)count);
     else (void)snprintf(line,sizeof line,"PEOPLE: %s",linked?"--":"WAIT");
-    text(pixels,4,3,line,2,good?0x07e0:0xfd20);
+    text(pixels,4,2,line,2,good?0x07e0:0xfd20);
     (void)snprintf(line,sizeof line,"NET: %.8s",network_state);
-    text(pixels,4,22,line,2,!strcmp(network_state,"ONLINE")?0x07e0:0xfd20);
+    text(pixels,4,19,line,2,!strcmp(network_state,"ONLINE")?0x07e0:0xfd20);
     bool th=env && env->th_valid && env->temp_x100>=-4000 && env->temp_x100<=8500 && env->humi_x100>=0 && env->humi_x100<=10000;
     if(th) fixed_one(line,sizeof line,"TEMP: ",env->temp_x100," C");
     else (void)snprintf(line,sizeof line,"TEMP: -- C");
-    text(pixels,4,41,line,2,th?0xffff:0xfd20);
+    text(pixels,4,36,line,2,th?0xffff:0xfd20);
     if(th) fixed_one(line,sizeof line,"RH: ",env->humi_x100," %");
     else (void)snprintf(line,sizeof line,"RH: -- %%");
-    text(pixels,4,60,line,2,th?0xffff:0xfd20);
+    text(pixels,4,53,line,2,th?0xffff:0xfd20);
     uint16_t air_color=0xfd20;
     const char *air_label=air_quality_label(env,&air_color);
     bool air=env && env->air_valid;
     (void)snprintf(line,sizeof line,"AIR: %s",air_label);
-    text(pixels,4,79,line,2,air_color);
+    text(pixels,4,70,line,2,air_color);
     if(air) (void)snprintf(line,sizeof line,"ECO2:%u  TVOC:%u",(unsigned)env->eco2_ppm,(unsigned)env->tvoc_ppb);
     else (void)snprintf(line,sizeof line,"ECO2:--  TVOC:--");
-    text(pixels,4,96,line,1,air_color);
+    text(pixels,4,87,line,1,air_color);
     if(env && env->lux_valid) (void)snprintf(line,sizeof line,"LUX: %lu",(unsigned long)(env->lux_x100/100U));
     else (void)snprintf(line,sizeof line,"LUX: --");
-    text(pixels,4,109,line,2,env && env->lux_valid?0xffff:0xfd20);
+    text(pixels,4,97,line,2,env && env->lux_valid?0xffff:0xfd20);
+    if(system_mode[0]) {
+        for(unsigned x=0;x<LCD_VIEW_WIDTH;++x) {
+            size_t at=((size_t)114U*LCD_VIEW_WIDTH+x)*2U;
+            pixels[at]=0x42U;pixels[at+1U]=0x08U;
+        }
+        const char *short_mode=!strcmp(system_mode,"LOCAL_OFF")?"LOCK":
+                               !strcmp(system_mode,"REMOTE")?"REM":"AUTO";
+        uint16_t mode_color=!strcmp(system_mode,"LOCAL_OFF")?0xf800:
+                            !strcmp(system_mode,"REMOTE")?0xffe0:0x07ff;
+        (void)snprintf(line,sizeof line,"%-4s F:%u L:%s %s",
+            short_mode,(unsigned)system_fan,system_led?"1":"0",system_muted?"MUTE":"TTS ");
+        text(pixels,4,118,line,1,mode_color);
+    }
     return true;
 }
