@@ -40,6 +40,11 @@
 #define TTS_U8_PART_COMMA_LOFF "\xEF\xBC\x8C\xE7\x81\xAF\xE5\x85\x89\xE5\xB7\xB2\xE5\x85\xB3\xE9\x97\xAD"
 #define TTS_U8_PART_AC_TO      "\xE7\xA9\xBA\xE8\xB0\x83\xE5\xB7\xB2\xE8\xAE\xBE\xE4\xB8\xBA"
 #define TTS_U8_PART_DU         "\xE5\xBA\xA6"
+#define TTS_U8_PART_AC_COOL    "\xE5\x88\xB6\xE5\x86\xB7"
+#define TTS_U8_PART_AC_HEAT    "\xE5\x88\xB6\xE7\x83\xAD"
+#define TTS_U8_PART_AC_SW_COOL "\xE7\xA9\xBA\xE8\xB0\x83\xE5\xB7\xB2\xE5\x88\x87\xE6\x8D\xA2\xE4\xB8\xBA\xE5\x88\xB6\xE5\x86\xB7\xE6\xA8\xA1\xE5\xBC\x8F"
+#define TTS_U8_PART_AC_SW_HEAT "\xE7\xA9\xBA\xE8\xB0\x83\xE5\xB7\xB2\xE5\x88\x87\xE6\x8D\xA2\xE4\xB8\xBA\xE5\x88\xB6\xE7\x83\xAD\xE6\xA8\xA1\xE5\xBC\x8F"
+#define TTS_U8_PART_COMMA      "\xEF\xBC\x8C"
 
 static const char *const cn_digits[11] = {
     "\xE9\x9B\xB6", /* 0 */
@@ -265,18 +270,32 @@ int Tts_FormatActionUtf8(const TtsActionRequest *req, char *out, size_t cap)
         break;
     }
     case TTS_ACT_REMOTE_AC:
+    case TTS_ACT_IR_AC:
+    {
+        const bool is_remote = (req->type == TTS_ACT_REMOTE_AC);
         if (req->value == 0U)
         {
-            ok = append_str(out, cap, &pos, TTS_U8_REMOTE_AC_OFF);
+            ok = append_str(out, cap, &pos, is_remote ? TTS_U8_REMOTE_AC_OFF : TTS_U8_IR_AC_OFF);
+        }
+        else if (req->value == 0xFFU)
+        {
+            const char *sw = (req->aux == 2U) ? TTS_U8_PART_AC_SW_HEAT : TTS_U8_PART_AC_SW_COOL;
+            ok = (!is_remote || append_str(out, cap, &pos, TTS_U8_REMOTE_PREFIX)) &&
+                 append_str(out, cap, &pos, sw);
         }
         else
         {
-            ok = append_str(out, cap, &pos, TTS_U8_REMOTE_PREFIX) &&
+            const char *mode_txt = (req->aux == 2U) ? TTS_U8_PART_AC_HEAT :
+                                   (req->aux == 1U) ? TTS_U8_PART_AC_COOL : NULL;
+            ok = (!is_remote || append_str(out, cap, &pos, TTS_U8_REMOTE_PREFIX)) &&
                  append_str(out, cap, &pos, TTS_U8_PART_AC_TO) &&
                  append_cn_number(out, cap, &pos, req->value) &&
-                 append_str(out, cap, &pos, TTS_U8_PART_DU);
+                 append_str(out, cap, &pos, TTS_U8_PART_DU) &&
+                 (!mode_txt || (append_str(out, cap, &pos, TTS_U8_PART_COMMA) &&
+                                append_str(out, cap, &pos, mode_txt)));
         }
         break;
+    }
     case TTS_ACT_IR_ALL_OFF:
         ok = append_str(out, cap, &pos, TTS_U8_IR_ALL_OFF);
         break;
@@ -312,18 +331,6 @@ int Tts_FormatActionUtf8(const TtsActionRequest *req, char *out, size_t cap)
             ok = append_str(out, cap, &pos, TTS_U8_PART_FAN_TO) &&
                  append_cn_number(out, cap, &pos, fan) &&
                  append_str(out, cap, &pos, TTS_U8_PART_DANG);
-        }
-        break;
-    case TTS_ACT_IR_AC:
-        if (req->value == 0U)
-        {
-            ok = append_str(out, cap, &pos, TTS_U8_IR_AC_OFF);
-        }
-        else
-        {
-            ok = append_str(out, cap, &pos, TTS_U8_PART_AC_TO) &&
-                 append_cn_number(out, cap, &pos, req->value) &&
-                 append_str(out, cap, &pos, TTS_U8_PART_DU);
         }
         break;
     case TTS_ACT_IR_LOCKED:

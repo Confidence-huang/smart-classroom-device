@@ -89,3 +89,10 @@ void OledSpi_Setpoint(const OledSpi *io, unsigned sh, unsigned celsius) {
         for (unsigned x = 0; x < left; ++x) OledSpi_Byte(io, 1, 0);
     }
 }
+
+void OledSpi_AcStatus(const OledSpi *io, unsigned sh1106, unsigned on, unsigned celsius, unsigned mode) {
+    const char *label = on ? (mode == 2u ? "AC: HEAT" : "AC: COOL")
+                           : (mode == 2u ? "MODE: HEAT" : "MODE: COOL");
+    OledSpi_Text(io, sh1106, 0u, label);
+    OledSpi_Setpoint(io, sh1106, on ? celsius : 0u);
+}

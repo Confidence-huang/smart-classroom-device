@@ -19,7 +19,8 @@ typedef struct {
     uint8_t fan_level; /* Absolute setting from the validated network command. */
     bool led;
     bool ac_demo;
-    uint8_t ac_temp_c; /* Absolute demo setting, 0 means off. */
+    uint8_t ac_temp_c; /* Absolute demo setting: 0=off, 16-30=on, 0xFF=unchanged. */
+    uint8_t ac_mode;   /* 0=unchanged, 1=COOL, 2=HEAT. */
     char id[65];
 } ControlCommand;
 
@@ -38,5 +39,7 @@ void AppControl_GetSnapshot(ControlOutput *output);
 void AppControl_SafetyOff(void);
 bool AppControl_ApplyLocalIr(uint8_t cmd);
 uint8_t AppControl_GetLastIrAcTarget(void);
+uint8_t AppControl_GetLastIrAcMode(void);
+void AppControl_GetAcState(bool *on, uint8_t *temp_c, uint8_t *mode);
 bool AppControl_IsLocalLocked(void);
 #endif

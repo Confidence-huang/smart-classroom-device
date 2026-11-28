@@ -38,9 +38,17 @@ static void test_dynamic_phrases_and_ir_scenes(void)
     assert(Tts_FormatAtCommand(utf8, cmd, sizeof(cmd)) > 0);
     assert(strcmp(cmd, "AT+QTTS=1,\"5DF25F00542F5F6982726D4152A8706F5149\"") == 0);
 
-    /* Remote AC set to 26 C and OFF */
-    TtsActionRequest ac_on = {.type = TTS_ACT_REMOTE_AC, .value = 26U};
+    /* Remote AC set to 26 C (COOL) and OFF, plus mode switch */
+    TtsActionRequest ac_on = {.type = TTS_ACT_REMOTE_AC, .value = 26U, .aux = 1U};
     assert(Tts_FormatActionUtf8(&ac_on, utf8, sizeof(utf8)) > 0);
+    assert(Tts_FormatAtCommand(utf8, cmd, sizeof(cmd)) > 0);
+
+    TtsActionRequest ac_mode = {.type = TTS_ACT_REMOTE_AC, .value = 0xFFU, .aux = 2U};
+    assert(Tts_FormatActionUtf8(&ac_mode, utf8, sizeof(utf8)) > 0);
+    assert(Tts_FormatAtCommand(utf8, cmd, sizeof(cmd)) > 0);
+
+    TtsActionRequest ir_mode = {.type = TTS_ACT_IR_AC, .value = 0xFFU, .aux = 1U};
+    assert(Tts_FormatActionUtf8(&ir_mode, utf8, sizeof(utf8)) > 0);
     assert(Tts_FormatAtCommand(utf8, cmd, sizeof(cmd)) > 0);
 
     TtsActionRequest ac_off = {.type = TTS_ACT_REMOTE_AC, .value = 0U};

@@ -86,6 +86,18 @@ int main(void) {
  memcpy(strstr(changed,"1.2.0"),"1.1.0",5);
  assert(Net_ParseCommand(changed,&other)==NET_COMMAND_INVALID);
 
+ const char ac13_context[]=
+  "{\"v\":\"1.3.0\",\"device_id\":\"ev001\",\"boot_id\":\"0123456789abcdef\","
+  "\"control_epoch\":4,\"cmd_id\":\"ac-13\",\"issued_at\":1795272586,\"ttl_s\":15";
+ snprintf(changed,sizeof changed,"%s,\"ac_mode\":\"HEAT\"}",ac13_context);
+ assert(Net_ParseCommand(changed,&other)==NET_COMMAND_OK);
+ assert(other.ac_version && other.ac_mode_version && other.ac_temp_c==-1 && other.ac_mode==2U);
+ snprintf(changed,sizeof changed,"%s,\"ac_temp_c\":24,\"ac_mode\":\"COOL\"}",ac13_context);
+ assert(Net_ParseCommand(changed,&other)==NET_COMMAND_OK);
+ assert(other.ac_temp_c==24 && other.ac_mode==1U);
+ snprintf(changed,sizeof changed,"%s,\"ac_mode\":\"AUTO\"}",ac13_context);
+ assert(Net_ParseCommand(changed,&other)==NET_COMMAND_INVALID);
+
  char urc[300];
  const char *topic="ecovision/ev001/cmd";
  snprintf(urc,sizeof urc,"+QMTRECV: 0,12,\"%s\",%u,\"%s\"",

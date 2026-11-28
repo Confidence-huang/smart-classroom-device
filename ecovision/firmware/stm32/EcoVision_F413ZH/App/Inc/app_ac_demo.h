@@ -9,4 +9,5 @@ void AppAcDemo_Init(void);
 void AppAcDemo_Poll(uint32_t now);
 bool AppAcDemo_Ready(void);
 AcModuleResult AppAcDemo_Send(uint8_t temperature_c);
+AcModuleResult AppAcDemo_SendMode(uint8_t mode);
 #endif

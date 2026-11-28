@@ -10,8 +10,8 @@
 int critical_depth;
 static uint32_t tick;
 static bool button_pressed;
-static unsigned ac_requests;
-static uint8_t ac_temperature;
+static unsigned ac_requests, ac_mode_requests;
+static uint8_t ac_temperature, ac_mode_sent;
 static AcModuleResult ac_module_result;
 bool AppAcDemo_Ready(void) { return true; }
 void AppAcDemo_Poll(uint32_t now) { (void)now; assert(critical_depth==0); }
@@ -20,6 +20,12 @@ AcModuleResult AppAcDemo_Send(uint8_t temperature_c) {
     assert(critical_depth==0);
     ++ac_requests;
     ac_temperature=temperature_c;
+    return ac_module_result;
+}
+AcModuleResult AppAcDemo_SendMode(uint8_t mode) {
+    assert(critical_depth==0);
+    ++ac_mode_requests;
+    ac_mode_sent=mode;
     return ac_module_result;
 }
 static EnvironmentSnapshot environment;
@@ -261,14 +267,29 @@ static void local_ir_control_bumps_epoch_and_obeys_lock(void) {
     out = AppControl_Poll();
     assert(out.control_epoch == 6U);
 
+    tick = 2100U;
+    assert(AppControl_ApplyLocalIr(0x5AU)); /* Key 6: toggle COOL -> HEAT */
+    assert(ac_mode_requests == 1U && ac_mode_sent == 2U && AppControl_GetLastIrAcMode() == 2U);
+    tick = 2200U;
+    assert(AppControl_ApplyLocalIr(0x09U)); /* Key >>|: temp +1 -> 27 C */
+    assert(ac_requests == 2U && ac_temperature == 27U);
+    tick = 2300U;
+    assert(AppControl_ApplyLocalIr(0x07U)); /* Key |<<: temp -1 -> 26 C */
+    assert(ac_requests == 3U && ac_temperature == 26U);
+    bool ac_on_state = false; uint8_t ac_temp_state = 0U, ac_mode_state = 0U;
+    AppControl_GetAcState(&ac_on_state, &ac_temp_state, &ac_mode_state);
+    assert(ac_on_state && ac_temp_state == 26U && ac_mode_state == 2U);
+    out = AppControl_Poll();
+    assert(out.control_epoch == 9U);
+
     tick = 2500U;
     assert(AppControl_ApplyLocalIr(0x47U)); /* Key MENU: restore AUTO */
     out = AppControl_Poll();
-    assert(out.mode == CONTROL_AUTO && out.control_epoch == 7U);
+    assert(out.mode == CONTROL_AUTO && out.control_epoch == 10U);
 
     AppControl_SafetyOff();
     assert(!AppControl_ApplyLocalIr(0x1CU)); /* Key '5' rejected under LOCAL_OFF */
-    assert(ac_requests == 1U);
+    assert(ac_requests == 3U);
 }
 
 int main(void) {

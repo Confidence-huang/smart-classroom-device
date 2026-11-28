@@ -410,7 +410,8 @@ void AppLed_Run(UART_HandleTypeDef *console)
                 } else if (ir_ev.command == 0x0DU || ir_ev.command == 0x5AU ||
                            ir_ev.command == 0x09U || ir_ev.command == 0x07U) {
                     tts_req.type = TTS_ACT_IR_AC;
-                    tts_req.value = AppControl_GetLastIrAcTarget();
+                    tts_req.value = (ir_ev.command == 0x5AU) ? 0xFFU : AppControl_GetLastIrAcTarget();
+                    tts_req.aux = AppControl_GetLastIrAcMode();
                 }
                 if (tts_req.type != TTS_ACT_NONE) {
                     AppTts_SpeakAction(&tts_req, true);

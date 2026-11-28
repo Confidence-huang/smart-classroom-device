@@ -34,8 +34,12 @@ int main(void) {
     assert(r.state.temp == 29);
     assert(IrPulse_Encode24(3, 4, &f)); frame(&r, &f);
     assert(r.state.mode == 4);
+    assert(IrPulse_Encode24(3, 2, &f)); frame(&r, &f);
+    assert(r.state.mode == 2); /* HEAT */
+    assert(IrPulse_Encode24(3, 1, &f)); frame(&r, &f);
+    assert(r.state.mode == 1); /* COOL */
     assert(IrPulse_Encode24(7, 0, &f)); frame(&r, &f);
-    assert(r.state.mode == 1);
+    assert(r.state.mode == 2);
     assert(IrPulse_Encode24(4, 3, &f)); frame(&r, &f);
     assert(IrPulse_Encode24(8, 0, &f)); frame(&r, &f);
     assert(r.state.fan == 1);

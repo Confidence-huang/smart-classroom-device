@@ -51,6 +51,13 @@ int main(void) {
     assert(bytes[ADDRESS_BYTES + 112] == 0 && bytes[ADDRESS_BYTES + 127] == 0);
     assert(bytes[3 * (PAGE_BYTES + ADDRESS_BYTES)] == 0xb5);
 
-    puts("PASS: reset, SPI pins, OFF and 21 C bitmaps, SSD1306 and SH1106 addresses");
+    /* OledSpi_AcStatus renders mode header on page 0 plus 4-page center setpoint. */
+    clock_edges = 0;
+    OledSpi_Text(&io, 0, 0, "AC: HEAT");
+    assert(clock_edges == (PAGE_BYTES + ADDRESS_BYTES) * 8u);
+    assert(bytes[0] == 0xb0 && bytes[1] == 0 && bytes[2] == 0x10);
+    assert(bytes[ADDRESS_BYTES] == 0x7e); /* 'A' first column */
+
+    puts("PASS: reset, SPI pins, OFF, 21 C and mode header bitmaps, SSD1306 and SH1106 addresses");
     return 0;
 }

@@ -97,14 +97,17 @@ int main(void) {
     IrReceiver_Init(&receiver); receive_init();
     /* Force the first draw even though the receiver starts in the OFF state. */
     unsigned shown_setpoint = 0xffu;
+    unsigned shown_mode = 0xffu;
     while (1) {
         receive_poll();
         GPIOC->BSRR = (ticks / 500u & 1u) ? (1u << 13) : (1u << (13 + 16));
         /* Only redraw when the last decoded command changes the visible state. */
         const unsigned setpoint = receiver.state.on ? receiver.state.temp : 0u;
-        if (setpoint != shown_setpoint) {
-            OledSpi_Setpoint(&io, OLED_SH1106, setpoint);
+        const unsigned mode = receiver.state.mode == 2u ? 2u : 1u;
+        if (setpoint != shown_setpoint || mode != shown_mode) {
+            OledSpi_AcStatus(&io, OLED_SH1106, receiver.state.on, setpoint, mode);
             shown_setpoint = setpoint;
+            shown_mode = mode;
         }
     }
 }
