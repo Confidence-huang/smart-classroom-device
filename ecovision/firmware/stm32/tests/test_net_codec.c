@@ -108,6 +108,14 @@ int main(void) {
     assert(strstr(json,"\"mode\":\"REMOTE\"") && strstr(json,"\"hold_remaining_s\":120") &&
            strstr(json,"\"fan_out\":1,\"fan_level\":5") &&
            strstr(json,"\"last_cmd_id\":\"fan-on\""));
+    s.ac_demo_ready=true;s.ac_on=true;s.ac_temp_c=24U;s.ac_mode=2U;
+    assert(Net_Telemetry(json,sizeof json,"ev001","0123456789abcdef",&s,true)>0);
+    assert(strstr(json,"\"v\":\"1.3.0\"") && strstr(json,"\"ac_on\":true") &&
+           strstr(json,"\"ac_temp_c\":24") && strstr(json,"\"ac_mode\":\"HEAT\""));
+    s.ac_on=false;s.ac_mode=1U;
+    assert(Net_Telemetry(json,sizeof json,"ev001","0123456789abcdef",&s,true)>0);
+    assert(strstr(json,"\"ac_on\":false") && strstr(json,"\"ac_mode\":\"COOL\""));
+    s.ac_demo_ready=false;
     s.fan_level=0;
     s.occupancy=3;
     assert(Net_Telemetry(json,sizeof json,"ev001","0123456789abcdef",&s,false)<0);
