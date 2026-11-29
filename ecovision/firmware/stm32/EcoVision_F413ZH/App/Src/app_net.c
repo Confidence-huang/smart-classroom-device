@@ -371,7 +371,9 @@ static bool finish_command(bool *refresh) {
   };
   AppTts_SpeakAction(&tts,true);
  } else if(reply.result==CONTROL_LOCAL_LOCKED) {
-  TtsActionRequest tts={.type=TTS_ACT_IR_LOCKED};
+  TtsActionRequest tts={
+   .type=(reply.output.mode==CONTROL_LOCAL_OFF)?TTS_ACT_IR_LOCKED:TTS_ACT_VACANT_LOCKED
+  };
   AppTts_SpeakAction(&tts,true);
  }
  return publish_ack(&working,&reply.output,reason);

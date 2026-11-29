@@ -147,6 +147,8 @@ static void ac_scenario_start(void) {
     AppControl_Init();
     button_pressed=false;
     ac_requests=0;
+    ac_mode_requests=0;
+    ac_mode_sent=0;
     ac_module_result=AC_MODULE_ACK;
 }
 
@@ -176,6 +178,13 @@ static void automatic_vacancy_and_thermostat(void) {
     ac_sample(636000U,0,2900,5000,true);
     ControlReply reply;
     assert(AppControl_TakeReply(&reply) && reply.result==CONTROL_LOCAL_LOCKED && ac_requests==3);
+
+    /* Mode-only switch (ac_temp_c=0xFF) is allowed even while vacant. */
+    ControlCommand mode_only={.epoch=out.control_epoch,.expires_at=638000U,.ac_demo=true,.ac_temp_c=0xFFU,.ac_mode=2U};
+    assert(AppControl_Queue(&mode_only));
+    ac_sample(637000U,0,2900,5000,true);
+    assert(AppControl_TakeReply(&reply) && reply.result==CONTROL_AC_ACCEPTED);
+    assert(ac_mode_requests==1U && ac_mode_sent==2U && ac_requests==3U);
 }
 
 static void humidity_has_its_own_confirmation_and_manual_off_holds(void) {
