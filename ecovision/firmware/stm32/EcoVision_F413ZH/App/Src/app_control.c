@@ -119,10 +119,11 @@ static void choose_command(uint32_t now) {
     if((int32_t)(now-command.expires_at)>=0)reply.result=CONTROL_EXPIRED;
     else if(policy.output.control_epoch!=command.epoch)reply.result=CONTROL_EPOCH_MISMATCH;
     else if(command.ac_demo) {
-        /* Vacancy can stop the demo even during manual control. ON waits for people to return. */
-        bool locked=policy.output.mode==CONTROL_LOCAL_OFF ||
-                    (command.ac_temp_c!=0U && policy.output.occupancy==CONTROL_VACANT);
-        reply.result=locked?CONTROL_LOCAL_LOCKED:CONTROL_AC_ACCEPTED;
+        /* Vacancy can stop the demo even during manual control. ON waits for people to return; mode-only switch is allowed. */
+        bool ac_turn_on = command.ac_temp_c >= 16U && command.ac_temp_c <= 30U;
+        bool locked = policy.output.mode == CONTROL_LOCAL_OFF ||
+                      (ac_turn_on && policy.output.occupancy == CONTROL_VACANT);
+        reply.result = locked ? CONTROL_LOCAL_LOCKED : CONTROL_AC_ACCEPTED;
     }
     else if(!Control_Request(&policy,now,command.epoch,command.hold_s,command.fan_level,command.led))
         reply.result=CONTROL_LOCAL_LOCKED;

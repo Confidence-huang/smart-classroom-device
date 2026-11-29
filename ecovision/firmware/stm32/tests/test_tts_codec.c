@@ -55,6 +55,10 @@ static void test_dynamic_phrases_and_ir_scenes(void)
     assert(Tts_FormatActionUtf8(&ac_off, utf8, sizeof(utf8)) > 0);
     assert(Tts_FormatAtCommand(utf8, cmd, sizeof(cmd)) > 0);
 
+    TtsActionRequest vacant_lock = {.type = TTS_ACT_VACANT_LOCKED};
+    assert(Tts_FormatActionUtf8(&vacant_lock, utf8, sizeof(utf8)) > 0);
+    assert(Tts_FormatAtCommand(utf8, cmd, sizeof(cmd)) > 0);
+
     /* Remote fan+LED diff phrasing: LED only, fan only, both, all off */
     TtsActionRequest led_only = {.type = TTS_ACT_REMOTE_FAN_LED, .value = 2U, .aux = 1U, .prev_val = 2U, .prev_aux = 0U};
     assert(Tts_FormatActionUtf8(&led_only, utf8, sizeof(utf8)) > 0);

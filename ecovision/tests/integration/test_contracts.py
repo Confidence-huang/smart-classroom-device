@@ -114,6 +114,8 @@ class ContractTests(unittest.TestCase):
                         for kind in ("telemetry", "command", "ack", "status")}
         self.fan_level_schemas = {kind: read(CONTRACTS / f"{kind}.v1.1.schema.json")
                                   for kind in ("telemetry", "command", "ack")}
+        self.ac_mode_schemas = {kind: read(CONTRACTS / f"{kind}.v1.3.schema.json")
+                                for kind in ("telemetry", "command", "ack")}
         self.policy = read(CONTRACTS / "policy.json")
         self.cases = read(CONTRACTS / "examples/scenarios.json")
 
@@ -128,7 +130,8 @@ class ContractTests(unittest.TestCase):
             if kind in self.schemas:
                 with self.subTest(path=path.name):
                     payload = read(path)
-                    schemas = (self.fan_level_schemas if payload["v"] == self.policy["fan_levels_version"]
+                    schemas = (self.ac_mode_schemas if payload["v"] == "1.3.0"
+                               else self.fan_level_schemas if payload["v"] == self.policy["fan_levels_version"]
                                else self.schemas)
                     check_shape(payload, schemas[kind])
 
@@ -142,6 +145,18 @@ class ContractTests(unittest.TestCase):
                 with self.assertRaises(AssertionError):
                     check_shape(missing_level, self.fan_level_schemas[kind])
                 check_shape({**missing_level, "v": self.policy["version"]}, self.schemas[kind])
+
+    def test_ac_mode_v13_contracts(self):
+        for kind in self.ac_mode_schemas:
+            with self.subTest(kind=kind):
+                payload = read(CONTRACTS / f"examples/{kind}_ac_mode.json")
+                check_shape(payload, self.ac_mode_schemas[kind])
+        mode_only = {k: v for k, v in read(CONTRACTS / "examples/command_ac_mode.json").items()
+                     if k != "ac_temp_c"}
+        check_shape(mode_only, self.ac_mode_schemas["command"])
+        neither = {k: v for k, v in mode_only.items() if k != "ac_mode"}
+        with self.assertRaises(AssertionError):
+            check_shape(neither, self.ac_mode_schemas["command"])
 
     def test_intentionally_invalid_command(self):
         with self.assertRaises(AssertionError):
@@ -176,6 +191,8 @@ class ContractTests(unittest.TestCase):
     def test_command_fixture_mode_and_lease(self):
         for path in (CONTRACTS / "examples").glob("command_*.json"):
             msg = read(path)
+            if "mode" not in msg:
+                continue
             if msg["mode"] == "AUTO":
                 self.assertEqual((msg["fan_out"], msg["led_out"], msg["hold_s"]), (None, None, 0))
             else:
@@ -190,7 +207,7 @@ class ContractTests(unittest.TestCase):
             self.assertEqual(command[key], ack[key])
         for path in (CONTRACTS / "examples").glob("ack_*.json"):
             item = read(path)
-            self.assertEqual(item["status"] == "APPLIED", item["reason"] == "OK")
+            self.assertEqual(item["status"] in ("APPLIED", "AC_ACCEPTED"), item["reason"] == "OK")
 
     def test_uart_crc_and_frame_vectors(self):
         fixtures = read(CONTRACTS / "examples/uart.json")

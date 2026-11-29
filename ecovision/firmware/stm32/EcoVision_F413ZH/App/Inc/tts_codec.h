@@ -41,7 +41,8 @@ typedef enum {
     TTS_ACT_IR_WARM,
     TTS_ACT_IR_FAN,
     TTS_ACT_IR_AC,
-    TTS_ACT_IR_LOCKED
+    TTS_ACT_IR_LOCKED,
+    TTS_ACT_VACANT_LOCKED
 } TtsActionType;
 
 typedef enum {

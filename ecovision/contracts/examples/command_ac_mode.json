@@ -1,0 +1,11 @@
+{
+  "v": "1.3.0",
+  "device_id": "f413zh-gen1pro-01",
+  "boot_id": "47ba01b49d210001",
+  "control_epoch": 3,
+  "cmd_id": "ac-heat-24",
+  "issued_at": 1795948000,
+  "ttl_s": 15,
+  "ac_temp_c": 24,
+  "ac_mode": "HEAT"
+}
