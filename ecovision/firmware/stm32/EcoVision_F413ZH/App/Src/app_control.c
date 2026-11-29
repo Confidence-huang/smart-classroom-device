@@ -461,6 +461,8 @@ bool AppControl_ApplyLocalIr(uint8_t cmd) {
         last_ir_ac_mode = ac_mode_target;
     }
     if ((ac_action || ac_mode_action) && AppAcDemo_Ready()) {
+        /* Wait for the physical NEC remote frame/repeat and F103's 20 ms idle gap to finish. */
+        osDelay(160U);
         AcModuleResult res = ac_mode_action ? ac_send_mode(ac_mode_target, "IR_LOCAL")
                                             : ac_send(ac_target, "IR_LOCAL");
         if (res != AC_MODULE_REJECTED) {

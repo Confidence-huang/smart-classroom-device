@@ -366,7 +366,7 @@ void AppLed_Run(UART_HandleTypeDef *console)
             }
             if (ir_ev.command == 0x45U || ir_ev.command == 0x0DU || ir_ev.command == 0x5AU ||
                 ir_ev.command == 0x09U || ir_ev.command == 0x07U) {
-                AppIrRx_MuteMs(250U);
+                AppIrRx_MuteMs(350U);
             }
             if (AppControl_ApplyLocalIr(ir_ev.command)) {
                 ControlOutput ir_out;
