@@ -1,6 +1,6 @@
 # Smart Classroom 设备工程
 
-**最新进度与剩余任务：[PROGRESS.md](PROGRESS.md)**。
+**参赛作品报告与源码归档：[docs/FORUM-SUBMISSION.md](docs/FORUM-SUBMISSION.md)** · **最新进度与剩余任务：[PROGRESS.md](PROGRESS.md)**。
 
 2026-11-27：[K230新背景V1～V4训练与部署记录](ecovision/figurine-pilot/NEW-BACKGROUND-20261127.md)。用户已确认风扇能转、灯能亮；AUTO真实负载联动与远控仍按进度表列为待完成。
 
