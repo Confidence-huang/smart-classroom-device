@@ -257,12 +257,16 @@ void AppControl_PublishApplied(const ControlOutput *output) {
         if((int32_t)(now-command.expires_at)>=0)reply.result=CONTROL_EXPIRED;
         else {
             AcModuleResult result=AC_MODULE_ACK;
+            bool mode_sent=false;
             if(command.ac_mode==1U || command.ac_mode==2U) {
                 AcModuleResult mode_res=ac_send_mode(command.ac_mode,"MANUAL");
+                mode_sent=true;
                 if(mode_res==AC_MODULE_REJECTED)result=AC_MODULE_REJECTED;
                 else if(mode_res==AC_MODULE_UNKNOWN && result==AC_MODULE_ACK)result=AC_MODULE_UNKNOWN;
             }
             if(command.ac_temp_c!=0xFFU) {
+                /* Wait for ZJ-IR-V2 (~68 ms frame) and F103 (>20 ms end gap) before sending temperature. */
+                if(mode_sent)osDelay(120U);
                 AcModuleResult temp_res=ac_send(command.ac_temp_c,"MANUAL");
                 if(temp_res!=AC_MODULE_REJECTED && command.ac_temp_c>=16U)ir_ac_setpoint=command.ac_temp_c;
                 if(temp_res==AC_MODULE_REJECTED)result=AC_MODULE_REJECTED;
