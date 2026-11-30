@@ -34,11 +34,13 @@ typedef enum { CONTROL_PANEL_MODE, CONTROL_PANEL_FAN, CONTROL_PANEL_LIGHT, CONTR
 typedef enum {
     CONTROL_PANEL_IDLE, CONTROL_PANEL_PENDING, CONTROL_PANEL_APPLIED,
     CONTROL_PANEL_LOCKED, CONTROL_PANEL_STALE, CONTROL_PANEL_AC_UNAVAILABLE,
-    CONTROL_PANEL_AC_UNKNOWN
+    CONTROL_PANEL_AC_UNKNOWN, CONTROL_PANEL_AC_SENT, CONTROL_PANEL_VACANT,
+    CONTROL_PANEL_UNCHANGED
 } ControlPanelResult;
 
 bool AppControl_QueuePanel(ControlPanelItem item, bool increase);
-ControlPanelResult AppControl_GetPanelResult(void);
+/* Read a row's result and optional actuator snapshot in the same critical section. */
+ControlPanelResult AppControl_GetPanelResult(ControlPanelItem item, ControlOutput *snapshot);
 bool AppControl_Queue(const ControlCommand *command);
 bool AppControl_TakeReply(ControlReply *reply);
 void AppControl_GetRemoteSnapshot(ControlOutput *output, char last_command[65]);

@@ -1,6 +1,7 @@
 #include "app_control.h"
 #include "app_ac_demo.h"
 #include "app_environment.h"
+#include "app_tts.h"
 #include "app_vision.h"
 #include "stm32f4xx_hal.h"
 #include <assert.h>
@@ -13,6 +14,13 @@ static bool button_pressed;
 static unsigned ac_requests, ac_mode_requests;
 static uint8_t ac_temperature, ac_mode_sent;
 static AcModuleResult ac_module_result;
+static unsigned voice_requests;
+static TtsActionRequest last_voice;
+void AppTts_SpeakAction(const TtsActionRequest *request, bool interrupt) {
+    assert(critical_depth == 0 && interrupt);
+    last_voice = *request;
+    ++voice_requests;
+}
 bool AppAcDemo_Ready(void) { return true; }
 void AppAcDemo_Poll(uint32_t now) { (void)now; assert(critical_depth==0); }
 void AppLog_Printf(const char *format, ...) { (void)format; }
@@ -307,6 +315,7 @@ static void panel_respects_output_ownership(void) {
     vision.active=false;
     tick=400000U;
     ac_requests=0U;
+    voice_requests=0U;
     ac_module_result=AC_MODULE_ACK;
     ControlCommand web={.epoch=0,.expires_at=tick+1000U,.hold_s=120,.fan_level=5U,.id="stale-web"};
     ControlReply reply;
@@ -315,41 +324,84 @@ static void panel_respects_output_ownership(void) {
     assert(!AppControl_QueuePanel(CONTROL_PANEL_LIGHT,true)); /* One input command at a time. */
     ControlOutput out=AppControl_Poll();
     assert(out.mode==CONTROL_REMOTE && out.fan_level==1U && out.control_epoch==1U);
-    assert(AppControl_GetPanelResult()==CONTROL_PANEL_PENDING);
+    assert(AppControl_GetPanelResult(CONTROL_PANEL_FAN, NULL)==CONTROL_PANEL_PENDING && voice_requests==0U);
+    assert(AppControl_GetPanelResult(CONTROL_PANEL_MODE, NULL)==CONTROL_PANEL_IDLE);
     AppControl_PublishApplied(&out);
-    assert(AppControl_GetPanelResult()==CONTROL_PANEL_APPLIED);
+    ControlOutput display;
+    assert(AppControl_GetPanelResult(CONTROL_PANEL_FAN, &display)==CONTROL_PANEL_APPLIED);
+    assert(display.fan_level==out.fan_level && display.control_epoch==out.control_epoch);
+    assert(voice_requests==1U && last_voice.type==TTS_ACT_IR_FAN && last_voice.value==out.fan_level);
+    AppControl_PublishApplied(&out);
+    assert(voice_requests==1U); /* A subsequent output cycle never repeats the confirmation. */
     assert(AppControl_TakeReply(&reply) && reply.result==CONTROL_EPOCH_MISMATCH);
 
     assert(AppControl_QueuePanel(CONTROL_PANEL_LIGHT,true));
     out=AppControl_Poll(); AppControl_PublishApplied(&out);
     assert(out.led && out.fan_level==1U);
+    assert(voice_requests==2U && last_voice.type==TTS_ACT_PANEL_LIGHT_ON);
     assert(AppControl_QueuePanel(CONTROL_PANEL_MODE,false));
     out=AppControl_Poll(); AppControl_PublishApplied(&out);
-    assert(out.mode==CONTROL_AUTO);
+    assert(out.mode==CONTROL_AUTO && voice_requests==3U && last_voice.type==TTS_ACT_IR_AUTO);
     assert(AppControl_QueuePanel(CONTROL_PANEL_MODE,true));
     out=AppControl_Poll(); AppControl_PublishApplied(&out);
     assert(out.mode==CONTROL_REMOTE && out.hold_remaining_s==120U);
+    assert(voice_requests==4U && last_voice.type==TTS_ACT_PANEL_MANUAL);
 
     assert(AppControl_QueuePanel(CONTROL_PANEL_AC,true));
     out=AppControl_Poll();
-    assert(ac_requests==0U);
+    assert(ac_requests==0U && voice_requests==4U);
     AppControl_PublishApplied(&out);
-    assert(ac_requests==1U && ac_temperature==16U && AppControl_GetPanelResult()==CONTROL_PANEL_APPLIED);
+    assert(ac_requests==1U && ac_temperature==16U && AppControl_GetPanelResult(CONTROL_PANEL_AC, NULL)==CONTROL_PANEL_AC_SENT);
+    assert(voice_requests==5U && last_voice.type==TTS_ACT_AC_SENT);
     ac_module_result=AC_MODULE_UNKNOWN;
     assert(AppControl_QueuePanel(CONTROL_PANEL_AC,false));
     out=AppControl_Poll(); AppControl_PublishApplied(&out);
-    assert(ac_requests==2U && ac_temperature==0U && AppControl_GetPanelResult()==CONTROL_PANEL_AC_UNKNOWN);
+    assert(ac_requests==2U && ac_temperature==0U && AppControl_GetPanelResult(CONTROL_PANEL_AC, NULL)==CONTROL_PANEL_AC_UNKNOWN);
+    assert(voice_requests==6U && last_voice.type==TTS_ACT_AC_UNCONFIRMED);
+    ac_module_result=AC_MODULE_REJECTED;
+    assert(AppControl_QueuePanel(CONTROL_PANEL_AC,true));
+    out=AppControl_Poll(); AppControl_PublishApplied(&out);
+    assert(ac_requests==3U && AppControl_GetPanelResult(CONTROL_PANEL_AC, NULL)==CONTROL_PANEL_AC_UNAVAILABLE);
+    assert(voice_requests==7U && last_voice.type==TTS_ACT_AC_UNAVAILABLE);
 
     AppControl_SafetyOff();
     out=AppControl_Poll();
     assert(AppControl_QueuePanel(CONTROL_PANEL_FAN,true)); /* A press arrives after this Poll. */
     AppControl_PublishApplied(&out);
-    assert(AppControl_GetPanelResult()==CONTROL_PANEL_PENDING);
+    assert(AppControl_GetPanelResult(CONTROL_PANEL_FAN, NULL)==CONTROL_PANEL_PENDING && voice_requests==7U);
     out=AppControl_Poll(); AppControl_PublishApplied(&out);
-    assert(AppControl_GetPanelResult()==CONTROL_PANEL_LOCKED && out.fan_level==0U);
+    assert(AppControl_GetPanelResult(CONTROL_PANEL_FAN, NULL)==CONTROL_PANEL_LOCKED && out.fan_level==0U);
+    assert(voice_requests==8U && last_voice.type==TTS_ACT_IR_LOCKED);
     assert(AppControl_QueuePanel(CONTROL_PANEL_AC,true));
     out=AppControl_Poll(); AppControl_PublishApplied(&out);
-    assert(AppControl_GetPanelResult()==CONTROL_PANEL_LOCKED && ac_requests==2U);
+    assert(AppControl_GetPanelResult(CONTROL_PANEL_AC, NULL)==CONTROL_PANEL_LOCKED && ac_requests==3U);
+    assert(voice_requests==9U && last_voice.type==TTS_ACT_IR_LOCKED);
+}
+
+static void panel_never_confirms_a_noop_stale_or_vacant_request(void) {
+    ac_scenario_start();
+    voice_requests=0U;
+    assert(AppControl_QueuePanel(CONTROL_PANEL_AC,false)); /* Left at OFF is a no-op. */
+    ControlOutput out=AppControl_Poll();
+    AppControl_PublishApplied(&out);
+    assert(AppControl_GetPanelResult(CONTROL_PANEL_AC,NULL)==CONTROL_PANEL_UNCHANGED);
+    assert(ac_requests==0U && voice_requests==0U);
+
+    assert(AppControl_QueuePanel(CONTROL_PANEL_FAN,true));
+    assert(AppControl_ApplyLocalIr(0x18U)); /* A newer IR action wins over the panel's older epoch. */
+    out=AppControl_Poll();
+    assert(voice_requests==0U);
+    AppControl_PublishApplied(&out);
+    assert(AppControl_GetPanelResult(CONTROL_PANEL_FAN,NULL)==CONTROL_PANEL_STALE);
+    assert(out.fan_level==2U && voice_requests==1U && last_voice.type==TTS_ACT_CONTROL_STALE);
+
+    for (uint32_t at=1000U; at<=33000U; at+=1000U) ac_sample(at,0U,2900,5000,true);
+    const unsigned before=ac_requests;
+    assert(AppControl_QueuePanel(CONTROL_PANEL_AC,true));
+    out=AppControl_Poll(); AppControl_PublishApplied(&out);
+    assert(out.occupancy==CONTROL_VACANT && ac_requests==before);
+    assert(AppControl_GetPanelResult(CONTROL_PANEL_AC,NULL)==CONTROL_PANEL_VACANT);
+    assert(voice_requests==2U && last_voice.type==TTS_ACT_VACANT_LOCKED);
 }
 
 int main(void) {
@@ -378,6 +430,7 @@ int main(void) {
     vacancy_overrides_web_temperature_and_new_occupancy_rearms_auto();
     local_ir_control_bumps_epoch_and_obeys_lock();
     panel_respects_output_ownership();
+    panel_never_confirms_a_noop_stale_or_vacant_request();
     assert(critical_depth==0);
     puts("PASS: adapter frame identity, invalid sample between polls, applied-only snapshot, safety OFF and critical-section balance");
     puts("PASS: demo AC heat, humidity, cooldown, vacancy, manual hold, uncertain ACK, sensor fault, local lock and IR control");
