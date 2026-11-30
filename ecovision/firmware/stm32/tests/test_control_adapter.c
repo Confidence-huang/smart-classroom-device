@@ -301,6 +301,57 @@ static void local_ir_control_bumps_epoch_and_obeys_lock(void) {
     assert(ac_requests == 3U);
 }
 
+static void panel_respects_output_ownership(void) {
+    AppControl_Init();
+    button_pressed=false;
+    vision.active=false;
+    tick=400000U;
+    ac_requests=0U;
+    ac_module_result=AC_MODULE_ACK;
+    ControlCommand web={.epoch=0,.expires_at=tick+1000U,.hold_s=120,.fan_level=5U,.id="stale-web"};
+    ControlReply reply;
+    assert(AppControl_Queue(&web));
+    assert(AppControl_QueuePanel(CONTROL_PANEL_FAN,true));
+    assert(!AppControl_QueuePanel(CONTROL_PANEL_LIGHT,true)); /* One input command at a time. */
+    ControlOutput out=AppControl_Poll();
+    assert(out.mode==CONTROL_REMOTE && out.fan_level==1U && out.control_epoch==1U);
+    assert(AppControl_GetPanelResult()==CONTROL_PANEL_PENDING);
+    AppControl_PublishApplied(&out);
+    assert(AppControl_GetPanelResult()==CONTROL_PANEL_APPLIED);
+    assert(AppControl_TakeReply(&reply) && reply.result==CONTROL_EPOCH_MISMATCH);
+
+    assert(AppControl_QueuePanel(CONTROL_PANEL_LIGHT,true));
+    out=AppControl_Poll(); AppControl_PublishApplied(&out);
+    assert(out.led && out.fan_level==1U);
+    assert(AppControl_QueuePanel(CONTROL_PANEL_MODE,false));
+    out=AppControl_Poll(); AppControl_PublishApplied(&out);
+    assert(out.mode==CONTROL_AUTO);
+    assert(AppControl_QueuePanel(CONTROL_PANEL_MODE,true));
+    out=AppControl_Poll(); AppControl_PublishApplied(&out);
+    assert(out.mode==CONTROL_REMOTE && out.hold_remaining_s==120U);
+
+    assert(AppControl_QueuePanel(CONTROL_PANEL_AC,true));
+    out=AppControl_Poll();
+    assert(ac_requests==0U);
+    AppControl_PublishApplied(&out);
+    assert(ac_requests==1U && ac_temperature==16U && AppControl_GetPanelResult()==CONTROL_PANEL_APPLIED);
+    ac_module_result=AC_MODULE_UNKNOWN;
+    assert(AppControl_QueuePanel(CONTROL_PANEL_AC,false));
+    out=AppControl_Poll(); AppControl_PublishApplied(&out);
+    assert(ac_requests==2U && ac_temperature==0U && AppControl_GetPanelResult()==CONTROL_PANEL_AC_UNKNOWN);
+
+    AppControl_SafetyOff();
+    out=AppControl_Poll();
+    assert(AppControl_QueuePanel(CONTROL_PANEL_FAN,true)); /* A press arrives after this Poll. */
+    AppControl_PublishApplied(&out);
+    assert(AppControl_GetPanelResult()==CONTROL_PANEL_PENDING);
+    out=AppControl_Poll(); AppControl_PublishApplied(&out);
+    assert(AppControl_GetPanelResult()==CONTROL_PANEL_LOCKED && out.fan_level==0U);
+    assert(AppControl_QueuePanel(CONTROL_PANEL_AC,true));
+    out=AppControl_Poll(); AppControl_PublishApplied(&out);
+    assert(AppControl_GetPanelResult()==CONTROL_PANEL_LOCKED && ac_requests==2U);
+}
+
 int main(void) {
     AppControl_Init();memcpy(vision.link,"0000000000000001",17);memcpy(vision.boot,"0000000000000002",17);vision.count=1;
     ControlOutput out=frame(0,0);assert(!out.led);
@@ -326,8 +377,10 @@ int main(void) {
     sensor_fault_stops_the_demo_once_and_local_lock_suppresses_off();
     vacancy_overrides_web_temperature_and_new_occupancy_rearms_auto();
     local_ir_control_bumps_epoch_and_obeys_lock();
+    panel_respects_output_ownership();
     assert(critical_depth==0);
     puts("PASS: adapter frame identity, invalid sample between polls, applied-only snapshot, safety OFF and critical-section balance");
     puts("PASS: demo AC heat, humidity, cooldown, vacancy, manual hold, uncertain ACK, sensor fault, local lock and IR control");
+    puts("PASS: panel actuator ownership, web epoch, B1 lock, AC output and unknown acknowledgment");
     return 0;
 }
