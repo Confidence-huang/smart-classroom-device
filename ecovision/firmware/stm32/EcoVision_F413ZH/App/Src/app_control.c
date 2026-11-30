@@ -2,6 +2,7 @@
 #include "app_ac_demo.h"
 #include "app_environment.h"
 #include "app_log.h"
+#include "app_tts.h"       /* Queue feedback after publishing the applied state. */
 #include "app_vision.h"
 #include "cmsis_os.h"
 #include "main.h"
@@ -58,7 +59,7 @@ static struct {
 } panel;
 static const uint16_t panel_hold_s = 120U; /* Same manual lease as the handheld IR remote. */
 static int16_t panel_ac_target = -1;       /* No UART5 request waiting for the apply phase. */
-static bool panel_writing;                 /* This output cycle includes a resolved panel command. */
+static ControlPanelResult panel_decision;  /* Resolved by Poll and published with the output snapshot. */
 static char applied_command[65];
 static char last_link[17],last_boot[17];
 static uint32_t last_seq,last_errors,last_rejected;
@@ -94,7 +95,7 @@ void AppControl_Init(void) {
     command_state=COMMAND_IDLE;
     panel.result=CONTROL_PANEL_IDLE;
     panel_ac_target=-1;
-    panel_writing=false;
+    panel_decision=CONTROL_PANEL_IDLE;
     applied_command[0]=0;
     memset(last_link,0,sizeof last_link);memset(last_boot,0,sizeof last_boot);
     have_seq=false;last_errors=0;last_rejected=0;last_invalid_frames=0;
@@ -139,24 +140,23 @@ bool AppControl_QueuePanel(ControlPanelItem item, bool increase) {
     return available;
 }
 
-ControlPanelResult AppControl_GetPanelResult(void) {
+ControlPanelResult AppControl_GetPanelResult(ControlPanelItem item, ControlOutput *snapshot) {
     taskENTER_CRITICAL();
-    const ControlPanelResult result = panel.result;
+    const ControlPanelResult result = panel.item == item ? panel.result : CONTROL_PANEL_IDLE;
+    if (snapshot) *snapshot = applied; /* An APPLIED line cannot carry pre-write fan or lamp values. */
     taskEXIT_CRITICAL();
     return result;
 }
 
 /* Called under the output task's lock, after B1 processing and before the web mailbox. */
-static void choose_panel(uint32_t now) {
-    if (panel.result != CONTROL_PANEL_PENDING) return;
+static ControlPanelResult choose_panel(uint32_t now) {
+    if (panel.result != CONTROL_PANEL_PENDING) return CONTROL_PANEL_IDLE;
     const ControlOutput snapshot = policy.output;
     if (snapshot.mode == CONTROL_LOCAL_OFF || snapshot.requires_new_boot) {
-        panel.result = CONTROL_PANEL_LOCKED;
-        return;
+        return CONTROL_PANEL_LOCKED;
     }
     if (snapshot.control_epoch != panel.epoch) {
-        panel.result = CONTROL_PANEL_STALE;
-        return;
+        return CONTROL_PANEL_STALE;
     }
 
     uint16_t hold = panel_hold_s;
@@ -178,25 +178,21 @@ static void choose_panel(uint32_t now) {
         if (panel.increase) target = target == 0U ? 16U : target < 30U ? target + 1U : target;
         else if (target != 0U) target = target <= 16U ? 0U : target - 1U;
         if (target != 0U && snapshot.occupancy == CONTROL_VACANT) {
-            panel.result = CONTROL_PANEL_LOCKED; /* Match the cloud's vacancy guard for AC ON. */
+            return CONTROL_PANEL_VACANT; /* Match the cloud's vacancy guard for AC ON. */
         } else if (target == (ac.may_be_on ? ac.setpoint_c : 0U)) {
-            panel.result = CONTROL_PANEL_APPLIED; /* At the end stop, avoid a needless IR packet. */
-        } else {
-            panel_ac_target = target;
-            Control_BumpEpoch(&policy);          /* Older web commands cannot overtake a local press. */
-            panel_writing = true;
+            return CONTROL_PANEL_UNCHANGED; /* At the end stop, avoid a needless IR packet. */
         }
-        return;
+        panel_ac_target = target;
+        Control_BumpEpoch(&policy); /* Older web commands cannot overtake a local press. */
+        return CONTROL_PANEL_APPLIED; /* UART5 can still change the final result in PublishApplied. */
     }
     }
     if (!Control_Request(&policy, now, panel.epoch, hold, fan, led)) {
-        panel.result = CONTROL_PANEL_LOCKED;
-        return;
+        return CONTROL_PANEL_LOCKED;
     }
     if (hold == 0U) ac.manual = false;
     Control_BumpEpoch(&policy);
-    panel_writing = true;
-    /* Publish status only after the output task has written the drivers. */
+    return CONTROL_PANEL_APPLIED; /* Publish status only after both drivers have been written. */
 }
 
 static void choose_command(uint32_t now) {
@@ -250,7 +246,7 @@ ControlOutput AppControl_Poll(void) {
     input.button_pressed=HAL_GPIO_ReadPin(GPIOC,GPIO_PIN_13)==GPIO_PIN_SET;
     taskENTER_CRITICAL();
     Control_Update(&policy,now,&input);
-    choose_panel(now);
+    panel_decision = choose_panel(now);
     choose_command(now);
     ControlOutput output=policy.output;
 #ifdef ECOVISION_DAYLIGHT_SHADOW
@@ -337,12 +333,35 @@ static void ac_automatic(const ControlOutput *output,uint32_t now,bool manual_se
     }
 }
 
+/* Turn the exact result also shown on LCD into one request for the network task's TTS queue. */
+static void speak_panel_result(ControlPanelResult result, ControlPanelItem item, const ControlOutput *output) {
+    if (result == CONTROL_PANEL_IDLE) return; /* Normal polling should not touch the voice queue. */
+    TtsActionRequest voice = {0};
+    switch (result) {
+    case CONTROL_PANEL_APPLIED:
+        if (item == CONTROL_PANEL_MODE) voice.type = output->mode == CONTROL_AUTO ? TTS_ACT_IR_AUTO : TTS_ACT_PANEL_MANUAL;
+        if (item == CONTROL_PANEL_FAN) {
+            voice.type = TTS_ACT_IR_FAN;
+            voice.value = output->fan_level; /* Announce the selected gear, even during fan kick-start. */
+        }
+        if (item == CONTROL_PANEL_LIGHT) voice.type = output->led ? TTS_ACT_PANEL_LIGHT_ON : TTS_ACT_IR_LED_OFF;
+        break;
+    case CONTROL_PANEL_LOCKED: voice.type = TTS_ACT_IR_LOCKED; break;
+    case CONTROL_PANEL_STALE: voice.type = TTS_ACT_CONTROL_STALE; break;
+    case CONTROL_PANEL_VACANT: voice.type = TTS_ACT_VACANT_LOCKED; break;
+    case CONTROL_PANEL_AC_SENT: voice.type = TTS_ACT_AC_SENT; break;
+    case CONTROL_PANEL_AC_UNAVAILABLE: voice.type = TTS_ACT_AC_UNAVAILABLE; break;
+    case CONTROL_PANEL_AC_UNKNOWN: voice.type = TTS_ACT_AC_UNCONFIRMED; break;
+    default: break; /* Idle and an unchanged AC end stop need no broadcast. */
+    }
+    if (voice.type != TTS_ACT_NONE) AppTts_SpeakAction(&voice, true);
+}
+
 void AppControl_PublishApplied(const ControlOutput *output) {
     /* Poll has already handled B1. Keep the bounded UART exchange outside the critical section. */
     uint32_t now=HAL_GetTick();
     bool manual_sent=false;
-    /* Pending here means choose_panel accepted work for this output cycle. */
-    ControlPanelResult panel_result = CONTROL_PANEL_APPLIED;
+    ControlPanelResult panel_result = panel_decision; /* IDLE keeps a press arriving after Poll queued. */
     if (panel_ac_target >= 0) {
         const uint8_t target = (uint8_t)panel_ac_target;
         panel_ac_target = -1;
@@ -353,7 +372,7 @@ void AppControl_PublishApplied(const ControlOutput *output) {
             manual_sent = true;
             if (result == AC_MODULE_REJECTED) panel_result = CONTROL_PANEL_AC_UNAVAILABLE;
             else {
-                if (result == AC_MODULE_UNKNOWN) panel_result = CONTROL_PANEL_AC_UNKNOWN;
+                panel_result = result == AC_MODULE_ACK ? CONTROL_PANEL_AC_SENT : CONTROL_PANEL_AC_UNKNOWN;
                 if (target >= 16U) ir_ac_setpoint = target;
                 ac.manual = true;
                 ac.manual_at = now;
@@ -395,9 +414,10 @@ void AppControl_PublishApplied(const ControlOutput *output) {
     ac_automatic(output,now,manual_sent);
     taskENTER_CRITICAL();
     applied=*output;
-    if (panel_writing) {
+    const ControlPanelItem item = panel.item;
+    if (panel_result != CONTROL_PANEL_IDLE) {
         panel.result = panel_result;
-        panel_writing = false; /* A press that arrived after Poll remains queued for the next cycle. */
+        panel_decision = CONTROL_PANEL_IDLE; /* One result and one voice request per press. */
     }
     if(command_state==COMMAND_WRITING) {
         /* The caller reaches here only after both driver operations succeeded. */
@@ -406,6 +426,7 @@ void AppControl_PublishApplied(const ControlOutput *output) {
         command_state=COMMAND_DONE;
     }
     taskEXIT_CRITICAL();
+    speak_panel_result(panel_result, item, output); /* TTS transport never blocks or owns actuators. */
 }
 
 void AppControl_GetRemoteSnapshot(ControlOutput *output,char last_command[65]) {

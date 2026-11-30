@@ -59,6 +59,16 @@ static void test_dynamic_phrases_and_ir_scenes(void)
     assert(Tts_FormatActionUtf8(&vacant_lock, utf8, sizeof(utf8)) > 0);
     assert(Tts_FormatAtCommand(utf8, cmd, sizeof(cmd)) > 0);
 
+    /* Module acceptance and lost confirmation play distinct phrases without claiming F103 feedback. */
+    TtsActionRequest ac_feedback = {.type = TTS_ACT_AC_SENT};
+    assert(Tts_FormatActionUtf8(&ac_feedback, utf8, sizeof(utf8)) > 0);
+    assert(Tts_FormatAtCommand(utf8, cmd, sizeof(cmd)) > 0);
+    assert(strcmp(cmd, "AT+QTTS=1,\"7A7A8C0363074EE45DF253D19001FF0C8BF767E5770B5B9E673A\"") == 0);
+    ac_feedback.type = TTS_ACT_AC_UNCONFIRMED;
+    assert(Tts_FormatActionUtf8(&ac_feedback, utf8, sizeof(utf8)) > 0);
+    assert(Tts_FormatAtCommand(utf8, cmd, sizeof(cmd)) > 0);
+    assert(strcmp(cmd, "AT+QTTS=1,\"7A7A8C0363074EE4672A83B7786E8BA4FF0C8BF767E5770B5B9E673A\"") == 0);
+
     /* Remote fan+LED diff phrasing: LED only, fan only, both, all off */
     TtsActionRequest led_only = {.type = TTS_ACT_REMOTE_FAN_LED, .value = 2U, .aux = 1U, .prev_val = 2U, .prev_aux = 0U};
     assert(Tts_FormatActionUtf8(&led_only, utf8, sizeof(utf8)) > 0);
@@ -152,7 +162,8 @@ static void test_action_overwrite_auto_cooldown_and_mute(void)
     assert(TtsPolicy_Poll(&p, 22000U, true, &d));
     assert(strcmp(d.tag, "MUTE_ON") == 0 && d.interrupt);
 
-    TtsPolicy_PostAction(&p, &k7, true);
+    const TtsActionRequest panel_ac = {.type = TTS_ACT_AC_SENT};
+    TtsPolicy_PostAction(&p, &panel_ac, true); /* Hardware feedback follows the same mute state. */
     TtsPolicy_UpdateFaults(&p, 25000U, TTS_FAULT_LOCAL_LOCK);
     assert(!TtsPolicy_Poll(&p, 26000U, false, &d));
 

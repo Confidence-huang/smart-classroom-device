@@ -123,20 +123,24 @@ bool LcdView_RenderControls(uint8_t *pixels, size_t size, LcdControlRow selected
     text(pixels, 5U, 2U, "LOCAL CONTROL", 2U, 0x07FFU);
     for (unsigned i = 0U; i < LCD_CONTROL_ROWS; ++i) {
         const unsigned y = 19U + i * 14U;
-        if (i == (unsigned)selected) {
-            /* Blue band behind the selected row, with the value aligned in the right column. */
+        const bool focused = i == (unsigned)selected;
+        if (focused) {
+            /* White RGB565 across both columns keeps the selection visible even in grayscale. */
             for (unsigned row = y; row < y + 12U; ++row) {
-                for (unsigned x = 2U; x < LCD_VIEW_WIDTH - 2U; ++x) {
-                    size_t at = ((size_t)row * LCD_VIEW_WIDTH + x) * 2U;
-                    pixels[at] = 0x19U;
-                    pixels[at + 1U] = 0x8AU;
-                }
+                const size_t at = ((size_t)row * LCD_VIEW_WIDTH + 2U) * 2U;
+                memset(pixels + at, 0xFF, (LCD_VIEW_WIDTH - 4U) * 2U);
+            }
+            /* A permanent left marker makes focus easy to track across all six rows. */
+            for (unsigned row = y + 2U; row < y + 10U; ++row) {
+                const size_t marker = ((size_t)row * LCD_VIEW_WIDTH + 5U) * 2U;
+                memset(pixels + marker, 0, 3U * 2U);
             }
         }
-        text(pixels, 6U, y + 2U, labels[i], 1U, 0xFFFFU);
-        text(pixels, 83U, y + 2U, values[i], 1U, 0xFFE0U);
+        const uint16_t ink = focused ? 0x0000U : 0xFFFFU;
+        text(pixels, 13U, y + 2U, labels[i], 1U, ink); /* Keep both columns aligned while moving focus. */
+        text(pixels, 83U, y + 2U, values[i], 1U, ink);
     }
     text(pixels, 5U, 106U, status, 1U, 0xFD20U);
-    text(pixels, 5U, 118U, selected == LCD_CONTROL_IMU ? "CENTER: SET REFERENCE" : "L/R: SET  CENTER: BACK", 1U, 0xAD55U);
+    text(pixels, 5U, 118U, selected == LCD_CONTROL_IMU ? "CENTER: SET REFERENCE" : "L/R: SET  CENTER: BACK", 1U, 0xFFFFU);
     return true;
 }

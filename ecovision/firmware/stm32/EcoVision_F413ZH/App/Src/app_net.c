@@ -362,13 +362,11 @@ static bool finish_command(bool *refresh) {
   }
   AppTts_SpeakAction(&tts,true);
  } else if(reply.result==CONTROL_AC_ACCEPTED) {
-  bool ac_on_now=false;uint8_t ac_temp_now=26U,ac_mode_now=1U;
-  AppControl_GetAcState(&ac_on_now,&ac_temp_now,&ac_mode_now);
-  TtsActionRequest tts={
-   .type=TTS_ACT_REMOTE_AC,
-   .value=working.command.ac_temp_c<0?0xFFU:(uint8_t)working.command.ac_temp_c,
-   .aux=working.command.ac_mode?working.command.ac_mode:ac_mode_now
-  };
+  /* Like the panel, announce transmitter acceptance without claiming an F103 response. */
+  TtsActionRequest tts={.type=TTS_ACT_AC_SENT};
+  AppTts_SpeakAction(&tts,true);
+ } else if(reply.result==CONTROL_AC_REJECTED || reply.result==CONTROL_AC_UNKNOWN) {
+  TtsActionRequest tts={.type=reply.result==CONTROL_AC_UNKNOWN ? TTS_ACT_AC_UNCONFIRMED : TTS_ACT_AC_UNAVAILABLE};
   AppTts_SpeakAction(&tts,true);
  } else if(reply.result==CONTROL_LOCAL_LOCKED) {
   TtsActionRequest tts={
@@ -551,7 +549,7 @@ void AppNet_Run(void *argument) {
    sample.lux_valid=env.lux_valid;sample.lux_x100=env.lux_x100;
    sample.air_valid=env.air_valid;sample.eco2_ppm=env.eco2_ppm;sample.tvoc_ppb=env.tvoc_ppb;sample.air_status=env.air_status;
    sample.imu_valid=env.imu_valid;sample.device_moved=env.device_moved; /* Same state on both MQTT topics. */
-   sample.tts_muted=AppTts_IsMuted(); /* Sample at the normal reporting cadence. */
+   sample.tts_muted=AppTts_IsMuted(); /* The LCD and IR remote both change this applied mute state. */
    if(Net_Telemetry(payload,sizeof payload,config.device,boot,&sample,config.fan_levels_version)<0)break;
    (void)snprintf(topic,sizeof topic,"ecovision/%s/telemetry",config.device);
    if(!publish(topic,payload,false))break;
@@ -573,7 +571,8 @@ void AppNet_Run(void *argument) {
     AppControl_GetAcState(&ac_on_now,&ac_temp_now,&ac_mode_now);
     if(refresh || latest.mode!=control.mode || latest.control_epoch!=control.control_epoch ||
        latest.fan_level!=control.fan_level || latest.led!=control.led ||
-       ac_on_now!=sample.ac_on || ac_temp_now!=sample.ac_temp_c || ac_mode_now!=sample.ac_mode)break;
+       ac_on_now!=sample.ac_on || ac_temp_now!=sample.ac_temp_c || ac_mode_now!=sample.ac_mode ||
+       AppTts_IsMuted()!=sample.tts_muted)break; /* Tell the web when mute changes without an actuator write. */
     network_delay(20U);
    }
   }

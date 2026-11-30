@@ -4,6 +4,33 @@
 #include <stdio.h>
 #include <stdlib.h>
 static uint8_t guarded[LCD_VIEW_BYTES+2], previous[LCD_VIEW_BYTES];
+
+/* The renderer writes RGB565 in SPI byte order, after one guard byte. */
+static uint16_t pixel(unsigned x, unsigned y) {
+    const size_t at = 1U + (y * LCD_VIEW_WIDTH + x) * 2U;
+    return (uint16_t)(((uint16_t)guarded[at] << 8U) | guarded[at + 1U]);
+}
+
+static void assert_focus(unsigned focused, const char *const values[LCD_CONTROL_ROWS]) {
+    assert(LcdView_RenderControls(guarded + 1, LCD_VIEW_BYTES, (LcdControlRow)focused, values, "APPLYING"));
+    for (unsigned row = 0U; row < LCD_CONTROL_ROWS; ++row) {
+        const unsigned y = 19U + row * 14U;
+        const uint16_t band = row == focused ? 0xFFFFU : 0U;
+        assert(pixel(2U, y) == band && pixel(157U, y + 11U) == band);
+        assert(pixel(1U, y) == 0U && pixel(158U, y + 11U) == 0U);
+        assert(pixel(2U, y + 12U) == 0U); /* Keep the gap between adjacent rows black. */
+    }
+    const unsigned y = 19U + focused * 14U + 2U;
+    assert(pixel(5U, y) == 0U && pixel(7U, y + 7U) == 0U && pixel(8U, y) == 0xFFFFU);
+    bool label = false, value = false;
+    for (unsigned glyph_y = y; glyph_y < y + 7U; ++glyph_y) {
+        for (unsigned col = 0U; col < 5U; ++col) {
+            label |= pixel(13U + col, glyph_y) == 0U;
+            value |= pixel(83U + col, glyph_y) == 0U;
+        }
+    }
+    assert(label && value); /* Foreground must be inverted in both columns. */
+}
 int main(void) {
     EnvironmentSnapshot env={0};
     memset(guarded,0xA5,sizeof guarded);
@@ -69,11 +96,7 @@ int main(void) {
     puts("PASS: LCD render bounds, valid zero, count 12, invalid placeholder, wait state, out-of-range suppression, status bar, 0..20 and uint32 seq");
     const char *const values[] = {"MANUAL", "5 / 5", "ON", "26 C COOL", "MUTE", "MOVED"};
     assert(!LcdView_RenderControls(guarded+1,LCD_VIEW_BYTES-1,LCD_CONTROL_AC,values,"APPLYING"));
-    assert(LcdView_RenderControls(guarded+1,LCD_VIEW_BYTES,LCD_CONTROL_AC,values,"APPLYING"));
-    const size_t selected = 1U + ((19U + LCD_CONTROL_AC * 14U) * LCD_VIEW_WIDTH + 2U) * 2U;
-    assert(guarded[selected] == 0x19U && guarded[selected+1U] == 0x8AU);
-    assert(LcdView_RenderControls(guarded+1,LCD_VIEW_BYTES,LCD_CONTROL_IMU,values,"KEEP STILL"));
-    assert(guarded[selected] == 0U && guarded[selected+1U] == 0U);
+    for (unsigned row = 0U; row < LCD_CONTROL_ROWS; ++row) assert_focus(row, values);
     assert(guarded[0]==0xA5 && guarded[LCD_VIEW_BYTES+1]==0xA5);
     puts("PASS: six-row LCD menu keeps glyphs in bounds and moves the highlighted row");
     return 0;
