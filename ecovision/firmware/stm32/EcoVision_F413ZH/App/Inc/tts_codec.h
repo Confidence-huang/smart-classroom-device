@@ -17,6 +17,7 @@ enum {
     TTS_FAULT_CONFIRM_MS = 10000U,
     TTS_FAULT_REPEAT_MS  = 18000U,
     TTS_AUTO_COOLDOWN_MS = 15000U,
+    TTS_MOVEMENT_COOLDOWN_MS = 30000U,
     TTS_MIN_GAP_MS       = 1800U,
     TTS_INTERRUPT_GAP_MS = 350U,
     TTS_STARTUP_GRACE_MS = 15000U
@@ -83,6 +84,10 @@ typedef struct {
     bool has_auto_spoken;
     uint32_t last_auto_at;
 
+    /* One non-interrupting warning per movement episode, independent of repeating faults. */
+    bool movement_active, movement_pending, movement_spoken;
+    uint32_t last_movement_at;
+
     /* Dispatch pacing */
     bool has_dispatched;
     uint32_t last_dispatch_at;
@@ -113,6 +118,8 @@ void TtsPolicy_PostAction(TtsPolicy *policy, const TtsActionRequest *req, bool i
 
 /* Queue a P2 automatic mode hint (subject to cooldown). */
 void TtsPolicy_PostAuto(TtsPolicy *policy, TtsAutoType auto_event, uint32_t now);
+/* Observe the alert latch. A falling edge cancels any unsent warning. */
+void TtsPolicy_SetMovement(TtsPolicy *policy, uint32_t now, bool moved);
 
 /* Update raw fault bitmask; debounces sustained faults and schedules 18 s repeats. */
 void TtsPolicy_UpdateFaults(TtsPolicy *policy, uint32_t now, uint8_t raw_fault_mask);

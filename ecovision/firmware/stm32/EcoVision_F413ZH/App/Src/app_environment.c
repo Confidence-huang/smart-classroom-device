@@ -10,6 +10,7 @@
 #include "app_bh1750.h"
 #include "app_sgp30.h"
 #include "app_lis2dh12.h" /* Optional board accelerometer on the same I2C1 bus. */
+#include "app_tts.h"      /* Queue a movement warning without accessing UART6. */
 #include "app_alert.h"
 #include "cmsis_os.h"
 #include <string.h>
@@ -85,12 +86,14 @@ static void poll_imu(EnvironmentImu *imu, uint32_t now)
 
     const bool valid = imu->initialized && imu->motion.calibrated && now - imu->last_sample <= MOTION_MAX_GAP_MS;
     const bool moved = imu->motion.moved;  /* Keep the alarm latched through a sensor outage. */
-    const bool changed = latest.imu_valid != valid || latest.device_moved != moved;
+    const bool edge = latest.device_moved != moved;
+    const bool changed = latest.imu_valid != valid || edge;
     taskENTER_CRITICAL();
     latest.imu_valid = valid;
     latest.imu_sampled_at = imu->last_sample;
     latest.device_moved = moved;
     taskEXIT_CRITICAL();
+    if (edge) AppTts_SetMovement(moved); /* Clearing the latch also cancels unsent speech. */
     if (changed) AppLog_Printf("[IMU] imu_valid=%u device_moved=%u\r\n", valid ? 1U : 0U, moved ? 1U : 0U);
 }
 

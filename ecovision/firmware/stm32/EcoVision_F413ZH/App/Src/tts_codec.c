@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#define TTS_U8_MOVEMENT        "\xE8\xAD\xA6\xE5\x91\x8A\xEF\xBC\x8C\xE6\xA3\x80\xE6\xB5\x8B\xE5\x88\xB0\xE8\xAE\xBE\xE5\xA4\x87\xE8\xA2\xAB\xE7\xA7\xBB\xE5\x8A\xA8" /* Device movement warning. */
 /* Pre-verified UTF-8 byte literals (pure ASCII source for cross-compiler safety). */
 #define TTS_U8_BOOT            "\xE7\xBB\xBF\xE6\x99\xBA\xE5\xBE\xAE\xE8\xA7\x86\xE7\xB3\xBB\xE7\xBB\x9F\xE5\xB7\xB2\xE5\x90\xAF\xE5\x8A\xA8"
 #define TTS_U8_WATCHDOG        "\xE8\xAD\xA6\xE5\x91\x8A\xEF\xBC\x8C\xE7\xB3\xBB\xE7\xBB\x9F\xE6\xA3\x80\xE6\xB5\x8B\xE5\x88\xB0\xE5\xBC\x82\xE5\xB8\xB8\xE5\xB9\xB6\xE5\xB7\xB2\xE8\x87\xAA\xE5\x8A\xA8\xE9\x87\x8D\xE5\x90\xAF\xE6\x81\xA2\xE5\xA4\x8D"
@@ -477,6 +478,14 @@ void TtsPolicy_UpdateFaults(TtsPolicy *policy, uint32_t now, uint8_t raw_fault_m
     }
 }
 
+void TtsPolicy_SetMovement(TtsPolicy *policy, uint32_t now, bool moved)
+{
+    if (moved == policy->movement_active) return; /* Repeated samples never requeue speech. */
+    policy->movement_active = moved;
+    policy->movement_pending = moved && !policy->muted &&
+        (!policy->movement_spoken || now - policy->last_movement_at >= TTS_MOVEMENT_COOLDOWN_MS);
+}
+
 bool TtsPolicy_ToggleMute(TtsPolicy *policy)
 {
     if (!policy)
@@ -489,6 +498,7 @@ bool TtsPolicy_ToggleMute(TtsPolicy *policy)
         /* Drop queued chatter and announce mute once before silencing. */
         policy->pending_action.type = TTS_ACT_NONE;
         policy->pending_auto = TTS_AUTO_NONE;
+        policy->movement_pending = false; /* Unmuting must not replay an interrupted episode. */
         policy->recovery_pending = false;
         policy->mute_farewell_pending = true;
     }
@@ -624,6 +634,15 @@ bool TtsPolicy_Poll(TtsPolicy *policy, uint32_t now, bool modem_playing, TtsDisp
     {
         policy->recovery_pending = false;
         return fill_dispatch(policy, now, TTS_U8_FAULT_RECOVERED, "FAULT_RECOVERED", false, out);
+    }
+
+    /* Movement waits for an idle modem, behind fault and user command feedback. */
+    if (policy->movement_pending && !modem_playing && since_last >= TTS_MIN_GAP_MS)
+    {
+        policy->movement_pending = false;
+        policy->movement_spoken = true;
+        policy->last_movement_at = now;
+        return fill_dispatch(policy, now, TTS_U8_MOVEMENT, "DEVICE_MOVED", false, out);
     }
 
     /* P2: Automatic energy-saving status hint */
