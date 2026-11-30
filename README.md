@@ -2,6 +2,8 @@
 
 **参赛作品报告与源码归档：[docs/FORUM-SUBMISSION.md](docs/FORUM-SUBMISSION.md)** · **最新进度与剩余任务：[PROGRESS.md](PROGRESS.md)**。
 
+**完整接线与板间连接：[NUCLEO、I2C、K230、EC200U、F103 OLED和负载接线总表](ecovision/firmware/stm32/MODULE-WIRING.md)**。包含电源/共地和试验窗户的状态边界。
+
 2026-11-27：[K230新背景V1～V4训练与部署记录](ecovision/figurine-pilot/NEW-BACKGROUND-20261127.md)。用户已确认风扇能转、灯能亮；AUTO真实负载联动与远控仍按进度表列为待完成。
 
 本轮 D01 引入 `ecovision/firmware/stm32/EcoVision_F413ZH/` 下的 C/HAL 工程，保留根 `src/` 的原 MicroPython 基线。两套固件独立，禁止为运行旧示例直接覆盖当前实板。
