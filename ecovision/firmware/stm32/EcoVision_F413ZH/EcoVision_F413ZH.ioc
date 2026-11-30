@@ -271,6 +271,7 @@ NVIC.USART2_IRQn=true\:6\:0\:true\:false\:true\:true\:true\:true\:false
 
 # Environment task is implemented in App/Src/app_environment.c; 2048-byte stack, Low priority.
 # PC5 is ADC1 channel15. Sampling config is owned by app_environment.c.
+# PC1 (CN9 A3 / ADC1_IN11) uses a software-triggered injected rank in AppNav_Init.
 
 PG9.Mode=Asynchronous
 PG9.Signal=USART6_RX

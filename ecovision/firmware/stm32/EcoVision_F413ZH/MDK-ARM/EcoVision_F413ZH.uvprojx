@@ -591,6 +591,16 @@
               <FilePath>../App/Src/motion.c</FilePath>
             </File>
             <File>
+              <FileName>app_nav.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../App/Src/app_nav.c</FilePath>
+            </File>
+            <File>
+              <FileName>nav_codec.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../App/Src/nav_codec.c</FilePath>
+            </File>
+            <File>
               <FileName>app_mq135.c</FileName>
               <FileType>1</FileType>
               <FilePath>../App/Src/app_mq135.c</FilePath>

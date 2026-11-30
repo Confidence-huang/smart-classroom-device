@@ -32,6 +32,7 @@ run_c_test bh1750 -I "$tests/bh1750_host" "$tests/test_bh1750.c" \
     "$app/Src/app_bh1750.c" "$app/Src/lcd_view.c"
 run_c_test lis2dh12 -I "$tests/lis2dh12_host" "$tests/test_lis2dh12.c" "$app/Src/app_lis2dh12.c"
 run_c_test motion "$tests/test_motion.c" "$app/Src/motion.c"
+run_c_test nav_codec "$tests/test_nav_codec.c" "$app/Src/nav_codec.c"
 run_c_test reed -I "$tests/reed_host" "$tests/test_reed.c" "$app/Src/app_reed.c"
 python3 -B "$tests/test_led_task_exit.py"
 python3 -B -m unittest discover -s tests/embedded -p 'test_4g_recovery_evidence.py' -v

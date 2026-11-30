@@ -11,6 +11,7 @@
 #include "app_sgp30.h"
 #include "app_lis2dh12.h" /* Optional board accelerometer on the same I2C1 bus. */
 #include "app_tts.h"      /* Queue a movement warning without accessing UART6. */
+#include "app_nav.h"      /* Own both the regular light ADC and the injected NAV rank. */
 #include "app_alert.h"
 #include "cmsis_os.h"
 #include <string.h>
@@ -45,6 +46,7 @@ extern I2C_HandleTypeDef hi2c1;
 #define IMU_SETTLE_MS      300U   /* Allow seven 25 Hz periods for high-resolution settling. */
 #define IMU_RETRY_MS       5000U  /* An unavailable device uses at most one probe per 5 s. */
 #define IMU_FAIL_LIMIT     3U
+#define NAV_POLL_MS        25U    /* Three stable readings take about 50–75 ms. */
 
 typedef struct {
     Motion motion;               /* Owned by the environment task, never read by network code. */
@@ -104,7 +106,8 @@ static void poll_imu_until(EnvironmentImu *imu, uint32_t cycle_at)
     /* Leave a full 50 ms slot for the final transfer before the next environment cycle. */
     while ((int32_t)(cycle_at - now) > (int32_t)IMU_POLL_MS) {
         poll_imu(imu, now);
-        (void)osDelayUntil(now + IMU_POLL_MS);
+        AppNav_Poll(); /* The light ADC is idle between environment cycles. */
+        (void)osDelayUntil(now + NAV_POLL_MS);
         now = osKernelGetTickCount();
     }
 }
@@ -157,6 +160,7 @@ void AppEnvironment_GetSnapshot(EnvironmentSnapshot *out) {
 void AppEnvironment_Run(void *argument) {
     (void)argument;osDelay(700U);
     AppLight_Init();
+    AppNav_Init();
     bool initialized=false;
     Bh1750_Context bh1750={0};
     Sgp30_Context sgp30={0};
