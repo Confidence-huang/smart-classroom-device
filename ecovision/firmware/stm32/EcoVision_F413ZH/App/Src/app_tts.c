@@ -33,6 +33,14 @@ void AppTts_SpeakAuto(TtsAutoType auto_event)
     taskEXIT_CRITICAL();
 }
 
+void AppTts_SetMovement(bool moved)
+{
+    const uint32_t now = HAL_GetTick();
+    taskENTER_CRITICAL();
+    TtsPolicy_SetMovement(&tts_policy, now, moved); /* Mute and queue use the same lock. */
+    taskEXIT_CRITICAL();
+}
+
 void AppTts_UpdateFaults(uint8_t raw_fault_mask)
 {
     const uint32_t now = HAL_GetTick();

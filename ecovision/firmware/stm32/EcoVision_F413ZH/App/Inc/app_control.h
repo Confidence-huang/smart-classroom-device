@@ -29,6 +29,16 @@ typedef struct {
     ControlOutput output; /* Driver-confirmed snapshot associated with this command. */
 } ControlReply;
 
+/* Local panel sends a direction. The output task resolves the new value against current state. */
+typedef enum { CONTROL_PANEL_MODE, CONTROL_PANEL_FAN, CONTROL_PANEL_LIGHT, CONTROL_PANEL_AC } ControlPanelItem;
+typedef enum {
+    CONTROL_PANEL_IDLE, CONTROL_PANEL_PENDING, CONTROL_PANEL_APPLIED,
+    CONTROL_PANEL_LOCKED, CONTROL_PANEL_STALE, CONTROL_PANEL_AC_UNAVAILABLE,
+    CONTROL_PANEL_AC_UNKNOWN
+} ControlPanelResult;
+
+bool AppControl_QueuePanel(ControlPanelItem item, bool increase);
+ControlPanelResult AppControl_GetPanelResult(void);
 bool AppControl_Queue(const ControlCommand *command);
 bool AppControl_TakeReply(ControlReply *reply);
 void AppControl_GetRemoteSnapshot(ControlOutput *output, char last_command[65]);

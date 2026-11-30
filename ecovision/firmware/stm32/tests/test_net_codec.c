@@ -41,10 +41,16 @@ int main(void) {
     assert(Net_Telemetry(json,sizeof json,"ev001","0123456789abcdef",&s,false)>0);
     assert(strstr(json,"\"count\":null") && strstr(json,"\"temp_c\":null"));
     assert(strstr(json,"\"time_valid\":false") && strstr(json,"VISION_FAULT"));
+    assert(strstr(json,"\"imu_valid\":false") && strstr(json,"\"device_moved\":false"));
+    assert(strstr(json,"\"tts_muted\":false"));
     s.vision_valid=true;s.count=0;s.vision_age=0;s.temp_valid=true;s.temp_x100=-123;s.rh_x100=4500;s.temp_age=0;
+    s.imu_valid=true;s.device_moved=true; /* A movement alert is independent of sensor faults. */
+    s.tts_muted=true;
     assert(Net_Telemetry(json,sizeof json,"ev001","0123456789abcdef",&s,false)>0);
     assert(strstr(json,"\"count\":0") && strstr(json,"\"temp_c\":-1.23"));
     assert(!strstr(json,"VISION_FAULT") && !strstr(json,"SENSOR_FAULT"));
+    assert(strstr(json,"\"imu_valid\":true") && strstr(json,"\"device_moved\":true"));
+    assert(strstr(json,"\"tts_muted\":true"));
     assert(Net_Telemetry(json,8,"ev001","0123456789abcdef",&s,false)<0);
     assert(Net_Telemetry(json,sizeof json,"bad\"id","0123456789abcdef",&s,false)<0);
     assert(!Net_ConfigDecode((const uint8_t *)"garbage",7,0));
@@ -73,6 +79,8 @@ int main(void) {
     s.time_valid=true;s.utc=1795272586U;s.light_valid=true;s.light_raw16=12000;
     assert(Net_LegacyTelemetry(json,sizeof json,"ev001","room01",&s)>0);
     assert(strstr(json,"\"simulated\":false") && strstr(json,"\"people_count\":0"));
+    assert(strstr(json,"\"tts_muted\":true"));
+    assert(strstr(json,"\"imu_valid\":true") && strstr(json,"\"device_moved\":true"));
     assert(strstr(json,"2026-11-21T14:49:46Z") && strstr(json,"\"light_lux\":null"));
     s.lux_valid=true;s.lux_x100=1083U;
     assert(Net_LegacyTelemetry(json,sizeof json,"ev001","room01",&s)>0);

@@ -112,3 +112,31 @@ bool LcdView_RenderDashboard(uint8_t *pixels,size_t size,bool linked,bool valid,
     }
     return true;
 }
+
+/* The six menu rows fit on the existing 160 x 128 screen without scrolling. */
+bool LcdView_RenderControls(uint8_t *pixels, size_t size, LcdControlRow selected,
+                            const char *const values[LCD_CONTROL_ROWS], const char *status)
+{
+    if (!pixels || size < LCD_VIEW_BYTES || (unsigned)selected >= LCD_CONTROL_ROWS) return false;
+    static const char *const labels[] = {"MODE", "FAN LEVEL", "LIGHT", "DEMO AC", "VOICE", "IMU CAL"};
+    memset(pixels, 0, LCD_VIEW_BYTES);
+    text(pixels, 5U, 2U, "LOCAL CONTROL", 2U, 0x07FFU);
+    for (unsigned i = 0U; i < LCD_CONTROL_ROWS; ++i) {
+        const unsigned y = 19U + i * 14U;
+        if (i == (unsigned)selected) {
+            /* Blue band behind the selected row, with the value aligned in the right column. */
+            for (unsigned row = y; row < y + 12U; ++row) {
+                for (unsigned x = 2U; x < LCD_VIEW_WIDTH - 2U; ++x) {
+                    size_t at = ((size_t)row * LCD_VIEW_WIDTH + x) * 2U;
+                    pixels[at] = 0x19U;
+                    pixels[at + 1U] = 0x8AU;
+                }
+            }
+        }
+        text(pixels, 6U, y + 2U, labels[i], 1U, 0xFFFFU);
+        text(pixels, 83U, y + 2U, values[i], 1U, 0xFFE0U);
+    }
+    text(pixels, 5U, 106U, status, 1U, 0xFD20U);
+    text(pixels, 5U, 118U, selected == LCD_CONTROL_IMU ? "CENTER: SET REFERENCE" : "L/R: SET  CENTER: BACK", 1U, 0xAD55U);
+    return true;
+}

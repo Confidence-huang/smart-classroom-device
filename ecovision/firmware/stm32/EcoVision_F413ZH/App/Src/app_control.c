@@ -49,6 +49,16 @@ static ControlOutput applied;
 static enum { COMMAND_IDLE, COMMAND_QUEUED, COMMAND_WRITING, COMMAND_DONE } command_state;
 static ControlCommand command;
 static ControlReply reply;
+/* LCD is a producer. The output task reads this separately from the web ACK mailbox. */
+static struct {
+    ControlPanelItem item;
+    bool increase;
+    uint32_t epoch;
+    ControlPanelResult result;
+} panel;
+static const uint16_t panel_hold_s = 120U; /* Same manual lease as the handheld IR remote. */
+static int16_t panel_ac_target = -1;       /* No UART5 request waiting for the apply phase. */
+static bool panel_writing;                 /* This output cycle includes a resolved panel command. */
 static char applied_command[65];
 static char last_link[17],last_boot[17];
 static uint32_t last_seq,last_errors,last_rejected;
@@ -82,6 +92,9 @@ void AppControl_Init(void) {
 #endif
     Control_Init(&policy);applied=policy.output;
     command_state=COMMAND_IDLE;
+    panel.result=CONTROL_PANEL_IDLE;
+    panel_ac_target=-1;
+    panel_writing=false;
     applied_command[0]=0;
     memset(last_link,0,sizeof last_link);memset(last_boot,0,sizeof last_boot);
     have_seq=false;last_errors=0;last_rejected=0;last_invalid_frames=0;
@@ -111,6 +124,79 @@ bool AppControl_TakeReply(ControlReply *result) {
     }
     taskEXIT_CRITICAL();
     return done;
+}
+
+bool AppControl_QueuePanel(ControlPanelItem item, bool increase) {
+    taskENTER_CRITICAL();
+    const bool available = panel.result != CONTROL_PANEL_PENDING;
+    if (available) {
+        panel.item = item;
+        panel.increase = increase;
+        panel.epoch = applied.control_epoch; /* Reject a press overtaken by a physical lock or IR action. */
+        panel.result = CONTROL_PANEL_PENDING;
+    }
+    taskEXIT_CRITICAL();
+    return available;
+}
+
+ControlPanelResult AppControl_GetPanelResult(void) {
+    taskENTER_CRITICAL();
+    const ControlPanelResult result = panel.result;
+    taskEXIT_CRITICAL();
+    return result;
+}
+
+/* Called under the output task's lock, after B1 processing and before the web mailbox. */
+static void choose_panel(uint32_t now) {
+    if (panel.result != CONTROL_PANEL_PENDING) return;
+    const ControlOutput snapshot = policy.output;
+    if (snapshot.mode == CONTROL_LOCAL_OFF || snapshot.requires_new_boot) {
+        panel.result = CONTROL_PANEL_LOCKED;
+        return;
+    }
+    if (snapshot.control_epoch != panel.epoch) {
+        panel.result = CONTROL_PANEL_STALE;
+        return;
+    }
+
+    uint16_t hold = panel_hold_s;
+    uint8_t fan = snapshot.fan_level;
+    bool led = snapshot.led;
+    switch (panel.item) {
+    case CONTROL_PANEL_MODE:
+        if (!panel.increase) hold = 0U;     /* LEFT restores AUTO, RIGHT holds current fan/LED settings. */
+        break;
+    case CONTROL_PANEL_FAN:
+        if (panel.increase && fan < CONTROL_FAN_MAX) ++fan;
+        if (!panel.increase && fan > 0U) --fan;
+        break;
+    case CONTROL_PANEL_LIGHT:
+        led = panel.increase;             /* Absolute OFF/ON makes repeated presses predictable. */
+        break;
+    case CONTROL_PANEL_AC: {
+        uint8_t target = ac.may_be_on ? ac.setpoint_c : 0U;
+        if (panel.increase) target = target == 0U ? 16U : target < 30U ? target + 1U : target;
+        else if (target != 0U) target = target <= 16U ? 0U : target - 1U;
+        if (target != 0U && snapshot.occupancy == CONTROL_VACANT) {
+            panel.result = CONTROL_PANEL_LOCKED; /* Match the cloud's vacancy guard for AC ON. */
+        } else if (target == (ac.may_be_on ? ac.setpoint_c : 0U)) {
+            panel.result = CONTROL_PANEL_APPLIED; /* At the end stop, avoid a needless IR packet. */
+        } else {
+            panel_ac_target = target;
+            Control_BumpEpoch(&policy);          /* Older web commands cannot overtake a local press. */
+            panel_writing = true;
+        }
+        return;
+    }
+    }
+    if (!Control_Request(&policy, now, panel.epoch, hold, fan, led)) {
+        panel.result = CONTROL_PANEL_LOCKED;
+        return;
+    }
+    if (hold == 0U) ac.manual = false;
+    Control_BumpEpoch(&policy);
+    panel_writing = true;
+    /* Publish status only after the output task has written the drivers. */
 }
 
 static void choose_command(uint32_t now) {
@@ -164,6 +250,7 @@ ControlOutput AppControl_Poll(void) {
     input.button_pressed=HAL_GPIO_ReadPin(GPIOC,GPIO_PIN_13)==GPIO_PIN_SET;
     taskENTER_CRITICAL();
     Control_Update(&policy,now,&input);
+    choose_panel(now);
     choose_command(now);
     ControlOutput output=policy.output;
 #ifdef ECOVISION_DAYLIGHT_SHADOW
@@ -254,6 +341,27 @@ void AppControl_PublishApplied(const ControlOutput *output) {
     /* Poll has already handled B1. Keep the bounded UART exchange outside the critical section. */
     uint32_t now=HAL_GetTick();
     bool manual_sent=false;
+    /* Pending here means choose_panel accepted work for this output cycle. */
+    ControlPanelResult panel_result = CONTROL_PANEL_APPLIED;
+    if (panel_ac_target >= 0) {
+        const uint8_t target = (uint8_t)panel_ac_target;
+        panel_ac_target = -1;
+        if (output->requires_new_boot) panel_result = CONTROL_PANEL_LOCKED;
+        else if (!AppAcDemo_Ready()) panel_result = CONTROL_PANEL_AC_UNAVAILABLE;
+        else {
+            const AcModuleResult result = ac_send(target, "LCD_LOCAL");
+            manual_sent = true;
+            if (result == AC_MODULE_REJECTED) panel_result = CONTROL_PANEL_AC_UNAVAILABLE;
+            else {
+                if (result == AC_MODULE_UNKNOWN) panel_result = CONTROL_PANEL_AC_UNKNOWN;
+                if (target >= 16U) ir_ac_setpoint = target;
+                ac.manual = true;
+                ac.manual_at = now;
+                ac.epoch = output->control_epoch; /* This local action started the new AC lease. */
+                if (output->occupancy == CONTROL_VACANT) ac.vacancy_attempted = true;
+            }
+        }
+    }
     if(command_state==COMMAND_WRITING && reply.result==CONTROL_AC_ACCEPTED) {
         if((int32_t)(now-command.expires_at)>=0)reply.result=CONTROL_EXPIRED;
         else {
@@ -287,6 +395,10 @@ void AppControl_PublishApplied(const ControlOutput *output) {
     ac_automatic(output,now,manual_sent);
     taskENTER_CRITICAL();
     applied=*output;
+    if (panel_writing) {
+        panel.result = panel_result;
+        panel_writing = false; /* A press that arrived after Poll remains queued for the next cycle. */
+    }
     if(command_state==COMMAND_WRITING) {
         /* The caller reaches here only after both driver operations succeeded. */
         if(reply.result==CONTROL_APPLIED)memcpy(applied_command,command.id,sizeof applied_command);

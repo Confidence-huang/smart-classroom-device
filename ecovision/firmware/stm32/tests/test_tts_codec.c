@@ -164,12 +164,49 @@ static void test_action_overwrite_auto_cooldown_and_mute(void)
     assert(strcmp(d.tag, "FAULT_LOCK") == 0);
 }
 
+static void test_movement_one_shot(void)
+{
+    TtsPolicy policy;
+    TtsDispatch dispatch;
+    TtsPolicy_Init(&policy, false);
+    assert(TtsPolicy_Poll(&policy, 0U, false, &dispatch)); /* Consume startup speech. */
+    TtsPolicy_SetMovement(&policy, 2000U, true);
+    assert(!TtsPolicy_Poll(&policy, 2000U, true, &dispatch)); /* Busy modem is left alone. */
+    assert(TtsPolicy_Poll(&policy, 3000U, false, &dispatch));
+    assert(!dispatch.interrupt && strcmp(dispatch.tag, "DEVICE_MOVED") == 0);
+    assert(strcmp(dispatch.command, "AT+QTTS=1,\"8B66544AFF0C68C06D4B52308BBE590788AB79FB52A8\"") == 0);
+
+    TtsPolicy_SetMovement(&policy, 4000U, false);
+    TtsPolicy_SetMovement(&policy, 32999U, true);
+    assert(!TtsPolicy_Poll(&policy, 32999U, false, &dispatch)); /* Less than 30 s. */
+    TtsPolicy_SetMovement(&policy, 60000U, true);
+    assert(!TtsPolicy_Poll(&policy, 60000U, false, &dispatch)); /* Continuing tilt is silent. */
+
+    TtsPolicy_SetMovement(&policy, 61000U, false);
+    TtsPolicy_SetMovement(&policy, 62000U, true);
+    TtsPolicy_SetMovement(&policy, 62100U, false);
+    assert(!TtsPolicy_Poll(&policy, 63000U, false, &dispatch)); /* A cleared alarm is no longer queued. */
+
+    assert(TtsPolicy_ToggleMute(&policy));
+    assert(TtsPolicy_Poll(&policy, 64000U, false, &dispatch)); /* Consume the mute confirmation. */
+    TtsPolicy_SetMovement(&policy, 65000U, true);
+    assert(!TtsPolicy_Poll(&policy, 66000U, false, &dispatch));
+    assert(!TtsPolicy_ToggleMute(&policy));
+    assert(TtsPolicy_Poll(&policy, 67000U, false, &dispatch)); /* Consume the unmute confirmation. */
+    assert(!TtsPolicy_Poll(&policy, 69000U, false, &dispatch));
+    TtsPolicy_SetMovement(&policy, 70000U, false);
+    TtsPolicy_SetMovement(&policy, 71000U, true);
+    assert(TtsPolicy_Poll(&policy, 71000U, false, &dispatch));
+    assert(strcmp(dispatch.tag, "DEVICE_MOVED") == 0);
+}
+
 int main(void)
 {
     test_ucs2_hardware_vector();
     test_dynamic_phrases_and_ir_scenes();
     test_fault_debounce_repeat_round_robin_and_recovery();
     test_action_overwrite_auto_cooldown_and_mute();
+    test_movement_one_shot();
     puts("PASS: TTS UCS2-BE hardware vector, dynamic phrases, 18s fault repeat/round-robin, recovery, and mute toggle");
     return 0;
 }
