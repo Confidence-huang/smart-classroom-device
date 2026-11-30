@@ -2,6 +2,9 @@
 #define APP_ENVIRONMENT_H
 #include <stdbool.h>
 #include <stdint.h>
+typedef enum {
+    IMU_CAL_IDLE, IMU_CAL_COLLECTING, IMU_CAL_DONE, IMU_CAL_FAILED
+} ImuCalibration;
 typedef struct {
     bool th_valid,light_valid;
     int32_t temp_x100,humi_x100;
@@ -19,7 +22,9 @@ typedef struct {
     bool imu_valid;                  /* Calibrated, fresh acceleration is available. */
     bool device_moved;               /* Last latched movement alarm, even across IMU outages. */
     uint32_t imu_sampled_at;         /* Most recent fresh XYZ sample, in kernel milliseconds. */
+    ImuCalibration imu_calibration;  /* LCD feedback for a locally requested rebaseline. */
 } EnvironmentSnapshot;
 void AppEnvironment_Run(void *argument);
 void AppEnvironment_GetSnapshot(EnvironmentSnapshot *out);
+bool AppEnvironment_RecalibrateImu(void);
 #endif

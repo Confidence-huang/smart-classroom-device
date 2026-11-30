@@ -64,5 +64,21 @@ int main(void)
     assert(!motion.moved);
     feed(&motion, moving, &now, 4);
     assert(motion.moved);              /* Sustained change of magnitude triggers without an angle change. */
+
+    Motion_Recalibrate(&motion, now);
+    feed(&motion, tilted, &now, 24);
+    assert(motion.recalibrating && motion.moved && motion.reference.axis[0] == 0);
+    feed(&motion, tilted, &now, 1);
+    assert(!motion.recalibrating && !motion.moved && motion.reference.axis[0] == tilted.axis[0]);
+    feed(&motion, tilted, &now, 60);
+    assert(!motion.moved);             /* The new installed orientation is now the reference. */
+
+    feed(&motion, level, &now, 65);
+    assert(motion.moved);
+    Motion_Recalibrate(&motion, now);
+    feed(&motion, moving, &now, 35);    /* Motion cannot be accepted as calibration evidence. */
+    assert(!Motion_CheckCalibrationTimeout(&motion, now));
+    assert(Motion_CheckCalibrationTimeout(&motion, now + MOTION_RECALIBRATE_MS));
+    assert(!motion.recalibrating && motion.moved && motion.reference.axis[0] == tilted.axis[0]);
     puts("LIS2DH12 motion tests passed");
 }

@@ -40,6 +40,7 @@ static int32_t median3_push(Median3 *m, int32_t v) {
     return b;
 }
 static EnvironmentSnapshot latest;
+static bool imu_recalibrate;      /* LCD requests; only the environment task may change Motion. */
 extern I2C_HandleTypeDef hi2c1;
 
 #define IMU_POLL_MS        50U    /* 20 Hz host polling, with 25 Hz sensor output. */
@@ -59,6 +60,17 @@ typedef struct {
 /* --- Poll the optional IMU only when the existing sensors are idle --- */
 static void poll_imu(EnvironmentImu *imu, uint32_t now)
 {
+    taskENTER_CRITICAL();
+    const bool recalibrate = imu_recalibrate;
+    imu_recalibrate = false;
+    taskEXIT_CRITICAL();
+    if (recalibrate) Motion_Recalibrate(&imu->motion, now);
+    if (Motion_CheckCalibrationTimeout(&imu->motion, now)) {
+        taskENTER_CRITICAL();
+        latest.imu_calibration = IMU_CAL_FAILED; /* The old reference and alarm remain available. */
+        taskEXIT_CRITICAL();
+        AppLog_Printf("[IMU] calibration timed out; previous reference retained\r\n");
+    }
     if ((int32_t)(now - imu->next_poll) < 0) return;
     if (!imu->initialized) {
         const Lis2dh12_Result init = Lis2dh12_Init(&hi2c1, &imu->identified);
@@ -71,6 +83,7 @@ static void poll_imu(EnvironmentImu *imu, uint32_t now)
     }
 
     MotionAcceleration sample;
+    const bool was_calibrating = imu->motion.recalibrating;
     const Lis2dh12_Result result = Lis2dh12_Read(&hi2c1, &sample);
     imu->next_poll = now + IMU_POLL_MS;    /* Schedule from this attempt, skipping missed slots. */
     if (result == LIS2DH12_OK) {
@@ -86,7 +99,8 @@ static void poll_imu(EnvironmentImu *imu, uint32_t now)
         }
     }
 
-    const bool valid = imu->initialized && imu->motion.calibrated && now - imu->last_sample <= MOTION_MAX_GAP_MS;
+    const bool valid = imu->initialized && imu->motion.calibrated &&
+        !imu->motion.recalibrating && now - imu->last_sample <= MOTION_MAX_GAP_MS;
     const bool moved = imu->motion.moved;  /* Keep the alarm latched through a sensor outage. */
     const bool edge = latest.device_moved != moved;
     const bool changed = latest.imu_valid != valid || edge;
@@ -94,9 +108,12 @@ static void poll_imu(EnvironmentImu *imu, uint32_t now)
     latest.imu_valid = valid;
     latest.imu_sampled_at = imu->last_sample;
     latest.device_moved = moved;
+    const bool calibrated = was_calibrating && !imu->motion.recalibrating;
+    if (calibrated) latest.imu_calibration = IMU_CAL_DONE;
     taskEXIT_CRITICAL();
     if (edge) AppTts_SetMovement(moved); /* Clearing the latch also cancels unsent speech. */
     if (changed) AppLog_Printf("[IMU] imu_valid=%u device_moved=%u\r\n", valid ? 1U : 0U, moved ? 1U : 0U);
+    if (calibrated) AppLog_Printf("[IMU] new installation reference accepted\r\n");
 }
 
 /* --- Use idle time without displacing the existing 1 Hz environment deadline --- */
@@ -156,6 +173,19 @@ void AppEnvironment_GetSnapshot(EnvironmentSnapshot *out) {
     }
     if ((uint32_t)(HAL_GetTick()-out->air_sampled_at)>=10000U) out->air_valid=false;
     if (osKernelGetTickCount() - out->imu_sampled_at > MOTION_MAX_GAP_MS) out->imu_valid = false;
+}
+
+bool AppEnvironment_RecalibrateImu(void)
+{
+    taskENTER_CRITICAL();
+    const bool available = latest.imu_valid && latest.imu_calibration != IMU_CAL_COLLECTING &&
+        osKernelGetTickCount() - latest.imu_sampled_at <= MOTION_MAX_GAP_MS;
+    if (available) {
+        latest.imu_calibration = IMU_CAL_COLLECTING;
+        imu_recalibrate = true;
+    }
+    taskEXIT_CRITICAL();
+    return available;
 }
 void AppEnvironment_Run(void *argument) {
     (void)argument;osDelay(700U);
@@ -282,6 +312,7 @@ void AppEnvironment_Run(void *argument) {
         next.imu_valid = latest.imu_valid;
         next.device_moved = latest.device_moved;
         next.imu_sampled_at = latest.imu_sampled_at;
+        next.imu_calibration = latest.imu_calibration;
         latest=next;
         taskEXIT_CRITICAL();
 #ifdef ECOVISION_DAYLIGHT_SHADOW

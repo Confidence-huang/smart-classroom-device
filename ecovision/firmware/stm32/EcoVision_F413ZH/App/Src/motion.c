@@ -27,6 +27,21 @@ void Motion_Interrupt(Motion *motion)
     motion->tilt.active = motion->movement.active = motion->recovery.active = false;
 }
 
+void Motion_Recalibrate(Motion *motion, uint32_t now)
+{
+    Motion_Interrupt(motion);     /* Keep the previous reference and alarm until a quiet run finishes. */
+    motion->recalibrate_at = now;
+    motion->recalibrating = true;
+}
+
+bool Motion_CheckCalibrationTimeout(Motion *motion, uint32_t now)
+{
+    if (!motion->recalibrating || now - motion->recalibrate_at < MOTION_RECALIBRATE_MS) return false;
+    motion->recalibrating = false;
+    Motion_Interrupt(motion);     /* Resume normal detection using the previous reference. */
+    return true;
+}
+
 /* --- Collect a quiet 25-sample gravity reference --- */
 static void calibrate(Motion *motion, MotionAcceleration sample)
 {
@@ -45,7 +60,11 @@ static void calibrate(Motion *motion, MotionAcceleration sample)
     for (unsigned i = 0; i < 3U; ++i) motion->sum[i] += sample.axis[i];
     if (++motion->count < CALIBRATION_SAMPLES) return;
     for (unsigned i = 0; i < 3U; ++i) motion->reference.axis[i] = motion->sum[i] / (int32_t)CALIBRATION_SAMPLES;
-    motion->calibrated = true;             /* Freeze the installed direction until reboot. */
+    motion->calibrated = true;
+    if (motion->recalibrating) {
+        motion->recalibrating = false;     /* Swap the reference only after the full quiet run. */
+        motion->moved = false;             /* Explicit local recalibration clears the alarm. */
+    }
     Motion_Interrupt(motion);              /* Reuse the sum for the now-empty moving average. */
 }
 
@@ -71,7 +90,7 @@ void Motion_Sample(Motion *motion, MotionAcceleration sample, uint32_t now)
 {
     if (now - motion->sampled_at > MOTION_MAX_GAP_MS) Motion_Interrupt(motion);
     motion->sampled_at = now;
-    if (!motion->calibrated) {
+    if (!motion->calibrated || motion->recalibrating) {
         calibrate(motion, sample);
         return;
     }
