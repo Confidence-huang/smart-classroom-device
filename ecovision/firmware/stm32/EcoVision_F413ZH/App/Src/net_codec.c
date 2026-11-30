@@ -138,11 +138,11 @@ int Net_Telemetry(char *out,size_t size,const char *device,const char *boot,cons
                  boolean(s->ac_on),ac_t,s->ac_mode==2U?"HEAT":"COOL");
  }
  /* Keep tamper state separate from the existing fault statistics. */
- int n=snprintf(out,size,"{\"v\":\"%s\",\"device_id\":\"%s\",\"boot_id\":\"%s\",\"seq\":%lu,\"uptime_ms\":%lu,\"ts\":%s,\"time_valid\":%s,\"control_epoch\":%lu,\"count\":%s,\"vision_valid\":%s,\"vision_age_ms\":%s,\"temp_c\":%s,\"temp_valid\":%s,\"temp_age_ms\":%s,\"humidity_pct\":%s,\"humidity_valid\":%s,\"occupancy\":\"%s\",\"mode\":\"%s\",\"fan_out\":%u%s,\"led_out\":%u,\"hold_remaining_s\":%u,\"net_state\":\"ONLINE\",\"last_cmd_id\":%s,\"faults\":[%s%s%s]%s,\"imu_valid\":%s,\"device_moved\":%s}",
+ int n=snprintf(out,size,"{\"v\":\"%s\",\"device_id\":\"%s\",\"boot_id\":\"%s\",\"seq\":%lu,\"uptime_ms\":%lu,\"ts\":%s,\"time_valid\":%s,\"control_epoch\":%lu,\"count\":%s,\"vision_valid\":%s,\"vision_age_ms\":%s,\"temp_c\":%s,\"temp_valid\":%s,\"temp_age_ms\":%s,\"humidity_pct\":%s,\"humidity_valid\":%s,\"occupancy\":\"%s\",\"mode\":\"%s\",\"fan_out\":%u%s,\"led_out\":%u,\"hold_remaining_s\":%u,\"net_state\":\"ONLINE\",\"last_cmd_id\":%s,\"faults\":[%s%s%s]%s,\"imu_valid\":%s,\"device_moved\":%s,\"tts_muted\":%s}",
  fan_levels_version?(s->ac_demo_ready?NET_WIRE_AC_MODE:NET_WIRE_FAN_LEVELS):NET_WIRE_BASE,device,boot,(unsigned long)s->seq,(unsigned long)s->uptime,ts,boolean(s->time_valid),(unsigned long)s->control_epoch,count,boolean(vv),va,temp,boolean(tv),ta,rh,boolean(tv),occupancy[s->occupancy],s->local_off?"LOCAL_OFF":s->remote?"REMOTE":"AUTO",s->fan_level?1U:0U,level,s->led?1U:0U,
  (unsigned)s->hold_remaining_s,last,
  vv?"":"\"VISION_FAULT\"",(!vv&&!tv)?",":"",tv?"":"\"SENSOR_FAULT\"",ac_fields,
- boolean(s->imu_valid),boolean(s->device_moved));
+ boolean(s->imu_valid),boolean(s->device_moved),boolean(s->tts_muted));
  return n<0 || (size_t)n>=size || n>1500 ? -1:n;
 }
 int Net_LegacyTelemetry(char *out,size_t size,const char *device,const char *room,const NetSample *s) {
@@ -156,8 +156,8 @@ int Net_LegacyTelemetry(char *out,size_t size,const char *device,const char *roo
  if(s->air_valid){(void)snprintf(eco2,sizeof eco2,"%u",(unsigned)s->eco2_ppm);(void)snprintf(tvoc,sizeof tvoc,"%u",(unsigned)s->tvoc_ppb);}
  if(s->vision_valid && s->vision_age<5000U && s->count<=20)(void)snprintf(count,sizeof count,"%u",s->count);
  /* The legacy history subscriber reads the same two JSON booleans as the control service. */
- int n=snprintf(out,size,"{\"schema_version\":1,\"type\":\"telemetry\",\"source\":\"stm32_c_hal_ec200u\",\"simulated\":false,\"device_id\":\"%s\",\"room_id\":\"%s\",\"seq\":%lu,\"captured_at\":\"%04u-%02u-%02uT%02lu:%02lu:%02luZ\",\"people_count\":%s,\"temperature_c\":%s,\"humidity_pct\":%s,\"light_lux\":%s,\"light_raw_u16\":%u,\"air_valid\":%s,\"air_status\":%ld,\"eco2_ppm\":%s,\"tvoc_ppb\":%s,\"imu_valid\":%s,\"device_moved\":%s}",
+ int n=snprintf(out,size,"{\"schema_version\":1,\"type\":\"telemetry\",\"source\":\"stm32_c_hal_ec200u\",\"simulated\":false,\"device_id\":\"%s\",\"room_id\":\"%s\",\"seq\":%lu,\"captured_at\":\"%04u-%02u-%02uT%02lu:%02lu:%02luZ\",\"people_count\":%s,\"temperature_c\":%s,\"humidity_pct\":%s,\"light_lux\":%s,\"light_raw_u16\":%u,\"air_valid\":%s,\"air_status\":%ld,\"eco2_ppm\":%s,\"tvoc_ppb\":%s,\"imu_valid\":%s,\"device_moved\":%s,\"tts_muted\":%s}",
  device,room,(unsigned long)(s->utc-946684800U),year,month,(unsigned)(days+1U),(unsigned long)(seconds/3600U),(unsigned long)(seconds%3600U/60U),(unsigned long)(seconds%60U),count,temp,rh,lux,s->light_valid?s->light_raw16:0U,boolean(s->air_valid),(long)s->air_status,eco2,tvoc,
- boolean(s->imu_valid),boolean(s->device_moved));
+ boolean(s->imu_valid),boolean(s->device_moved),boolean(s->tts_muted));
  return n<0||(size_t)n>=size ? -1:n;
 }

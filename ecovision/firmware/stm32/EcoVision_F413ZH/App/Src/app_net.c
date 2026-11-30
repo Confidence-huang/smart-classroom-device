@@ -551,6 +551,7 @@ void AppNet_Run(void *argument) {
    sample.lux_valid=env.lux_valid;sample.lux_x100=env.lux_x100;
    sample.air_valid=env.air_valid;sample.eco2_ppm=env.eco2_ppm;sample.tvoc_ppb=env.tvoc_ppb;sample.air_status=env.air_status;
    sample.imu_valid=env.imu_valid;sample.device_moved=env.device_moved; /* Same state on both MQTT topics. */
+   sample.tts_muted=AppTts_IsMuted(); /* Sample at the normal reporting cadence. */
    if(Net_Telemetry(payload,sizeof payload,config.device,boot,&sample,config.fan_levels_version)<0)break;
    (void)snprintf(topic,sizeof topic,"ecovision/%s/telemetry",config.device);
    if(!publish(topic,payload,false))break;
