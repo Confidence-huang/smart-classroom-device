@@ -581,6 +581,16 @@
               <FilePath>../App/Src/app_aht20.c</FilePath>
             </File>
             <File>
+              <FileName>app_lis2dh12.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../App/Src/app_lis2dh12.c</FilePath>
+            </File>
+            <File>
+              <FileName>motion.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../App/Src/motion.c</FilePath>
+            </File>
+            <File>
               <FileName>app_mq135.c</FileName>
               <FileType>1</FileType>
               <FilePath>../App/Src/app_mq135.c</FilePath>

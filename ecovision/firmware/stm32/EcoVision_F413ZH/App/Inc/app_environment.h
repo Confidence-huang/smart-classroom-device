@@ -16,6 +16,9 @@ typedef struct {
     uint16_t eco2_ppm, tvoc_ppb;
     uint32_t air_sampled_at;
     int air_status;
+    bool imu_valid;                  /* Calibrated, fresh acceleration is available. */
+    bool device_moved;               /* Last latched movement alarm, even across IMU outages. */
+    uint32_t imu_sampled_at;         /* Most recent fresh XYZ sample, in kernel milliseconds. */
 } EnvironmentSnapshot;
 void AppEnvironment_Run(void *argument);
 void AppEnvironment_GetSnapshot(EnvironmentSnapshot *out);

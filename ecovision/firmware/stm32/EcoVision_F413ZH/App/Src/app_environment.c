@@ -9,6 +9,7 @@
 #include "app_light.h"
 #include "app_bh1750.h"
 #include "app_sgp30.h"
+#include "app_lis2dh12.h" /* Optional board accelerometer on the same I2C1 bus. */
 #include "app_alert.h"
 #include "cmsis_os.h"
 #include <string.h>
@@ -38,6 +39,72 @@ static int32_t median3_push(Median3 *m, int32_t v) {
 }
 static EnvironmentSnapshot latest;
 extern I2C_HandleTypeDef hi2c1;
+
+#define IMU_POLL_MS        50U    /* 20 Hz host polling, with 25 Hz sensor output. */
+#define IMU_SETTLE_MS      300U   /* Allow seven 25 Hz periods for high-resolution settling. */
+#define IMU_RETRY_MS       5000U  /* An unavailable device uses at most one probe per 5 s. */
+#define IMU_FAIL_LIMIT     3U
+
+typedef struct {
+    Motion motion;               /* Owned by the environment task, never read by network code. */
+    uint32_t next_poll;          /* Kernel tick for the next probe, warm-up cutoff or sample. */
+    uint32_t last_sample;        /* Freshness anchor while waiting for data-ready. */
+    unsigned failures;          /* Consecutive missing or unreadable samples. */
+    bool identified, initialized;
+} EnvironmentImu;
+
+/* --- Poll the optional IMU only when the existing sensors are idle --- */
+static void poll_imu(EnvironmentImu *imu, uint32_t now)
+{
+    if ((int32_t)(now - imu->next_poll) < 0) return;
+    if (!imu->initialized) {
+        const Lis2dh12_Result init = Lis2dh12_Init(&hi2c1, &imu->identified);
+        imu->initialized = init == LIS2DH12_OK;
+        imu->failures = 0U;
+        imu->next_poll = now + (init == LIS2DH12_IO_ERROR ? IMU_RETRY_MS :
+            imu->initialized ? IMU_SETTLE_MS : IMU_POLL_MS);
+        imu->last_sample = imu->next_poll; /* Wait to expect fresh data until after settling. */
+        return;
+    }
+
+    MotionAcceleration sample;
+    const Lis2dh12_Result result = Lis2dh12_Read(&hi2c1, &sample);
+    imu->next_poll = now + IMU_POLL_MS;    /* Schedule from this attempt, skipping missed slots. */
+    if (result == LIS2DH12_OK) {
+        imu->failures = 0U;
+        imu->last_sample = now;
+        Motion_Sample(&imu->motion, sample, now);
+    } else {
+        if (result == LIS2DH12_NOT_READY && now - imu->last_sample <= MOTION_MAX_GAP_MS) return;
+        Motion_Interrupt(&imu->motion);    /* A sample gap cannot satisfy a dwell timer. */
+        if (++imu->failures >= IMU_FAIL_LIMIT) {
+            imu->identified = imu->initialized = false;
+            imu->next_poll = now + IMU_RETRY_MS; /* Retry only this chip, outside shared bus recovery. */
+        }
+    }
+
+    const bool valid = imu->initialized && imu->motion.calibrated && now - imu->last_sample <= MOTION_MAX_GAP_MS;
+    const bool moved = imu->motion.moved;  /* Keep the alarm latched through a sensor outage. */
+    const bool changed = latest.imu_valid != valid || latest.device_moved != moved;
+    taskENTER_CRITICAL();
+    latest.imu_valid = valid;
+    latest.imu_sampled_at = imu->last_sample;
+    latest.device_moved = moved;
+    taskEXIT_CRITICAL();
+    if (changed) AppLog_Printf("[IMU] imu_valid=%u device_moved=%u\r\n", valid ? 1U : 0U, moved ? 1U : 0U);
+}
+
+/* --- Use idle time without displacing the existing 1 Hz environment deadline --- */
+static void poll_imu_until(EnvironmentImu *imu, uint32_t cycle_at)
+{
+    uint32_t now = osKernelGetTickCount();
+    /* Leave a full 50 ms slot for the final transfer before the next environment cycle. */
+    while ((int32_t)(cycle_at - now) > (int32_t)IMU_POLL_MS) {
+        poll_imu(imu, now);
+        (void)osDelayUntil(now + IMU_POLL_MS);
+        now = osKernelGetTickCount();
+    }
+}
 static void i2c1_delay_us(void) {
     for(volatile unsigned i=0;i<200U;++i) {}
 }
@@ -82,6 +149,7 @@ void AppEnvironment_GetSnapshot(EnvironmentSnapshot *out) {
         out->th_valid=false;out->light_valid=false;out->lux_valid=false;
     }
     if ((uint32_t)(HAL_GetTick()-out->air_sampled_at)>=10000U) out->air_valid=false;
+    if (osKernelGetTickCount() - out->imu_sampled_at > MOTION_MAX_GAP_MS) out->imu_valid = false;
 }
 void AppEnvironment_Run(void *argument) {
     (void)argument;osDelay(700U);
@@ -89,6 +157,8 @@ void AppEnvironment_Run(void *argument) {
     bool initialized=false;
     Bh1750_Context bh1750={0};
     Sgp30_Context sgp30={0};
+    static EnvironmentImu imu;             /* Keep the sample ring off the task stack. */
+    imu.next_poll = osKernelGetTickCount();
     Median3 temp_flt={0}, humi_flt={0}, eco2_flt={0}, tvoc_flt={0};
     uint32_t cycle_at=osKernelGetTickCount();
     uint32_t previous_log=HAL_GetTick()-5000U;
@@ -200,7 +270,13 @@ void AppEnvironment_Run(void *argument) {
         next.light_valid=AppLight_ReadRaw12(&next.light_raw12);
         if(next.light_valid) next.light_raw16=Environment_Adc12ToU16(next.light_raw12);
         next.sampled_at=HAL_GetTick();
-        taskENTER_CRITICAL();latest=next;taskEXIT_CRITICAL();
+        taskENTER_CRITICAL();
+        /* The faster IMU poll publishes independently of the 1 Hz measurements. */
+        next.imu_valid = latest.imu_valid;
+        next.device_moved = latest.device_moved;
+        next.imu_sampled_at = latest.imu_sampled_at;
+        latest=next;
+        taskEXIT_CRITICAL();
 #ifdef ECOVISION_DAYLIGHT_SHADOW
         AppControl_LogDaylight();
 #endif
@@ -220,8 +296,12 @@ void AppEnvironment_Run(void *argument) {
                     next.air_status,sgp30.last_raw[0],sgp30.last_raw[1],sgp30.last_raw[2],
                     sgp30.last_raw[3],sgp30.last_raw[4],sgp30.last_raw[5]);
             }
+            AppLog_Printf("[IMU] imu_valid=%u device_moved=%u\r\n",
+                next.imu_valid && osKernelGetTickCount() - next.imu_sampled_at <= MOTION_MAX_GAP_MS ? 1U : 0U,
+                next.device_moved ? 1U : 0U);
         }
         cycle_at+=1000U;
+        poll_imu_until(&imu, cycle_at); /* I2C1 stays single-owner through both polling rates. */
         if (osDelayUntil(cycle_at)!=osOK) {
             osDelay(1U);
             cycle_at=osKernelGetTickCount();
