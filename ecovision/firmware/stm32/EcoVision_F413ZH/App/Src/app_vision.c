@@ -122,7 +122,7 @@ void AppVision_Run(UART_HandleTypeDef *uart) {
             AppLog_Printf("[VISION] TX %s%s",result==HAL_OK?"":"FAILED ",packet);
             query_at=now;
         }
-        if(lcd_enabled && (uint32_t)(HAL_GetTick()-lcd_at)>=1000U) {
+        if(lcd_enabled && AppLcd_NeedsRefresh(HAL_GetTick()-lcd_at)) {
             if(!AppLcd_Show(state.active,state.valid,state.count,state.seq)) {
                 lcd_enabled=false;AppLog_Printf("[LCD] refresh failed; UART continues\r\n");
             }

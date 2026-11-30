@@ -67,5 +67,14 @@ int main(void) {
     assert(memcmp(previous,guarded+1,LCD_VIEW_BYTES)!=0);
     assert(guarded[0]==0xA5 && guarded[LCD_VIEW_BYTES+1]==0xA5);
     puts("PASS: LCD render bounds, valid zero, count 12, invalid placeholder, wait state, out-of-range suppression, status bar, 0..20 and uint32 seq");
+    const char *const values[] = {"MANUAL", "5 / 5", "ON", "26 C COOL", "MUTE", "MOVED"};
+    assert(!LcdView_RenderControls(guarded+1,LCD_VIEW_BYTES-1,LCD_CONTROL_AC,values,"APPLYING"));
+    assert(LcdView_RenderControls(guarded+1,LCD_VIEW_BYTES,LCD_CONTROL_AC,values,"APPLYING"));
+    const size_t selected = 1U + ((19U + LCD_CONTROL_AC * 14U) * LCD_VIEW_WIDTH + 2U) * 2U;
+    assert(guarded[selected] == 0x19U && guarded[selected+1U] == 0x8AU);
+    assert(LcdView_RenderControls(guarded+1,LCD_VIEW_BYTES,LCD_CONTROL_IMU,values,"KEEP STILL"));
+    assert(guarded[selected] == 0U && guarded[selected+1U] == 0U);
+    assert(guarded[0]==0xA5 && guarded[LCD_VIEW_BYTES+1]==0xA5);
+    puts("PASS: six-row LCD menu keeps glyphs in bounds and moves the highlighted row");
     return 0;
 }

@@ -7,10 +7,15 @@
 #include "app_net.h"
 #include "app_control.h"
 #include "app_tts.h"
+#include "app_nav.h"       /* Presses are sampled by the ADC owner in the environment task. */
+#include "app_ac_demo.h"   /* Display whether the local UART5 module is ready. */
+#include <stdio.h>
 static SPI_HandleTypeDef spi;
 static uint8_t framebuffer[LCD_VIEW_BYTES];
 static bool ready,has_drawn;
 static uint32_t last_frame_hash;
+static bool menu_open;
+static LcdControlRow selected;
 
 static uint32_t hash_frame(const uint8_t *data,size_t len) {
     uint32_t h=2166136261U;
@@ -36,6 +41,7 @@ static bool command(uint8_t cmd,const uint8_t *data,uint16_t count) {
 }
 bool AppLcd_Init(void) {
     ready=false;has_drawn=false;last_frame_hash=0U;
+    menu_open=false;selected=LCD_CONTROL_MODE;
     __HAL_RCC_GPIOA_CLK_ENABLE();__HAL_RCC_GPIOD_CLK_ENABLE();__HAL_RCC_GPIOF_CLK_ENABLE();
     __HAL_RCC_SPI1_CLK_ENABLE();
     HAL_GPIO_WritePin(GPIOD,GPIO_PIN_14,GPIO_PIN_SET);
@@ -71,14 +77,66 @@ bool AppLcd_Init(void) {
     HAL_Delay(20);ready=true;
     return AppLcd_Show(false,false,0,0);
 }
+
+/* Handle page navigation here. The actuator task owns every change to hardware outputs. */
+bool AppLcd_NeedsRefresh(uint32_t elapsed_ms) {
+    const NavKey key = AppNav_Take();
+    if (key == NAV_NONE) return elapsed_ms >= (menu_open ? 150U : 1000U);
+    if (key == NAV_CENTER) {
+        if (menu_open && selected == LCD_CONTROL_IMU) (void)AppEnvironment_RecalibrateImu();
+        else menu_open = !menu_open;
+        return true;
+    }
+    if (!menu_open) return false;
+    if (key == NAV_UP || key == NAV_DOWN) {
+        const unsigned step = key == NAV_UP ? LCD_CONTROL_ROWS - 1U : 1U;
+        selected = (LcdControlRow)(((unsigned)selected + step) % LCD_CONTROL_ROWS);
+    } else if (selected == LCD_CONTROL_VOICE) {
+        (void)AppTts_ToggleMute(); /* Both horizontal directions toggle the same global mute. */
+    } else if (selected < LCD_CONTROL_VOICE) {
+        static const ControlPanelItem items[] = {
+            CONTROL_PANEL_MODE, CONTROL_PANEL_FAN, CONTROL_PANEL_LIGHT, CONTROL_PANEL_AC,
+        };
+        (void)AppControl_QueuePanel(items[selected], key == NAV_RIGHT);
+    }
+    return true;
+}
+
+static bool show_controls(const ControlOutput *ctrl, const EnvironmentSnapshot *env, bool muted) {
+    char fan[8], ac[12];
+    (void)snprintf(fan, sizeof fan, "%u / 5", (unsigned)ctrl->fan_level);
+    bool ac_on;
+    uint8_t temperature, ac_mode;
+    AppControl_GetAcState(&ac_on, &temperature, &ac_mode);
+    if (ac_on) (void)snprintf(ac, sizeof ac, "%u C %s", (unsigned)temperature, ac_mode == 2U ? "HEAT" : "COOL");
+    const char *const imu_states[] = { NULL, "KEEP STILL", "REFERENCE SET", "CAL TIMEOUT" };
+    const char *const panel_states[] = { "", "APPLYING", "APPLIED", "CONTROL LOCKED",
+        "STATE CHANGED", "AC UNAVAILABLE", "CHECK AC STATE" };
+    const char *const values[] = {
+        ctrl->mode == CONTROL_LOCAL_OFF ? "B1 LOCKED" : ctrl->mode == CONTROL_REMOTE ? "MANUAL" : "AUTO",
+        fan, ctrl->led ? "ON" : "OFF",
+        !AppAcDemo_Ready() ? "NO LINK" : ac_on ? ac : "OFF",
+        muted ? "MUTE" : "ON",
+        env->imu_calibration == IMU_CAL_COLLECTING ? "WAIT" : !env->imu_valid ? "OFFLINE" :
+            env->device_moved ? "MOVED" : "READY",
+    };
+    const char *status = selected == LCD_CONTROL_IMU ? imu_states[env->imu_calibration] :
+        selected == LCD_CONTROL_VOICE ? "L/R: TOGGLE VOICE" : panel_states[AppControl_GetPanelResult()];
+    return LcdView_RenderControls(framebuffer, sizeof framebuffer, selected, values, status ? status : "");
+}
+
 bool AppLcd_Show(bool linked,bool valid,uint8_t count,uint32_t seq) {
     LcdView_SetNetworkState(AppNet_State());
     ControlOutput ctrl;
     AppControl_GetSnapshot(&ctrl);
-    LcdView_SetSystemState(Control_ModeName(ctrl.mode),ctrl.fan_level,ctrl.led,AppTts_IsMuted());
+    const bool muted=AppTts_IsMuted();
+    LcdView_SetSystemState(Control_ModeName(ctrl.mode),ctrl.fan_level,ctrl.led,muted);
     EnvironmentSnapshot env;
     AppEnvironment_GetSnapshot(&env);
-    if(!ready || !LcdView_RenderDashboard(framebuffer,sizeof framebuffer,linked,valid,count,seq,&env)) return false;
+    if(!ready) return false;
+    const bool rendered = menu_open ? show_controls(&ctrl, &env, muted) :
+        LcdView_RenderDashboard(framebuffer,sizeof framebuffer,linked,valid,count,seq,&env);
+    if(!rendered) return false;
     uint32_t frame_hash=hash_frame(framebuffer,sizeof framebuffer);
     if(has_drawn && frame_hash==last_frame_hash) return true;
     const uint8_t cols[]={0,0,0,159},rows[]={0,0,0,127};
