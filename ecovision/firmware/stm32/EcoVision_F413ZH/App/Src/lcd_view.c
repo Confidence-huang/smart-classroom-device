@@ -96,9 +96,14 @@ bool LcdView_RenderDashboard(uint8_t *pixels,size_t size,bool linked,bool valid,
     text(pixels,4,87,line,1,air_color);
     const bool adc_light=env && env->light_valid;
     const bool lux_fallback=!adc_light && env && env->lux_valid;
-    if(adc_light) (void)snprintf(line,sizeof line,"ADC: %u",(unsigned)env->light_raw16);
-    else if(lux_fallback) (void)snprintf(line,sizeof line,"LUX: %lu",(unsigned long)(env->lux_x100/100U));
-    else (void)snprintf(line,sizeof line,"ADC: --");
+    if(adc_light) {
+        const unsigned pct=(unsigned)(((uint32_t)env->light_raw16*100U+32767U)/65535U);
+        (void)snprintf(line,sizeof line,"LIGHT: %u%%",pct);
+    } else if(lux_fallback) {
+        (void)snprintf(line,sizeof line,"LUX: %lu",(unsigned long)(env->lux_x100/100U));
+    } else {
+        (void)snprintf(line,sizeof line,"LIGHT: --");
+    }
     text(pixels,4,97,line,2,(adc_light || lux_fallback)?0xffff:0xfd20);
     if(system_mode[0]) {
         for(unsigned x=0;x<LCD_VIEW_WIDTH;++x) {
