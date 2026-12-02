@@ -43,6 +43,8 @@ static uint32_t subscription_utc;
 static bool modem_at_ready,tts_playing;
 static uint32_t tts_started_at;
 static TtsDispatch tts_pending;
+static uint32_t tts_clip, tts_clip_start;
+static bool tts_trace_active; /* Diagnostic correlation only. UART ownership stays here. */
 /* Optional AT diagnostics wait for confirmed publish and speech boundaries. */
 static bool diag_publish_idle,diag_tts_busy,diag_reply_pending;
 static uint32_t diag_sample_tick;
@@ -63,7 +65,7 @@ static bool working_prev_led;
 typedef struct {
  NetCommand command;
  NetCommandParse parsed;
- uint32_t utc,tick;
+ uint32_t utc,tick,tts_at_receive;
 } ReceivedCommand;
 static ReceivedCommand inbox[COMMAND_QUEUE],working;
 static unsigned inbox_start,inbox_size;
@@ -92,11 +94,21 @@ static void receive_command(char *line) {
  if(strcmp(item->command.device,config.device)!=0 || !Net_CommandId(item->command.id))return;
  item->utc=clock_valid?utc_now():0;
  item->tick=HAL_GetTick();
+ item->tts_at_receive=tts_trace_active?tts_clip:0U;
  inbox_size++;
 }
 
 static bool at_error(const char *line) {
  return !strcmp(line,"ERROR") || !strncmp(line,"+CME ERROR",10) || !strncmp(line,"+CMS ERROR",10);
+}
+
+/* Record one completion per started clip. A timeout is distinct from a modem completion URC. */
+static void finish_tts_trace(const char *reason) {
+ if(!tts_trace_active)return;
+ const uint32_t now=HAL_GetTick();
+ tts_trace_active=false;
+ AppLog_Printf("[TTS_TL] event=END clip=%lu tick_ms=%lu elapsed_ms=%lu reason=%s\r\n",
+               (unsigned long)tts_clip,(unsigned long)now,(unsigned long)(now-tts_clip_start),reason);
 }
 
 /* Preserve complete and partial downlink frames between ordinary AT commands. */
@@ -108,7 +120,7 @@ static bool drain_online_uart(void) {
   if(event==NET_AT_DROPPED)return false;
   if(event!=NET_AT_LINE)continue;
   if(!strncmp(parser.line,"+QMTSTAT:",9))return false;
-  if(!strncmp(parser.line,"+QTTS:",6)){tts_playing=false;diag_tts_busy=false;continue;}
+  if(!strncmp(parser.line,"+QTTS:",6)){tts_playing=false;diag_tts_busy=false;finish_tts_trace("URC");continue;}
   /* A timed-out RF query still owns its eventual final result. */
   if(diag_reply_pending && (!strcmp(parser.line,"OK") || at_error(parser.line))) {
    diag_reply_pending=false;
@@ -188,7 +200,14 @@ static int transact(const char *command,const char *expected,uint32_t timeout,At
    if(!transmit_bounded(command,strlen(command),20U))return -4;
   } else {
    /* Arm after draining old URCs, so a previous clip cannot clear the new flight. */
-   if(kind==AT_TTS_START)diag_tts_busy=true;
+   if(kind==AT_TTS_START) {
+    finish_tts_trace("REPLACED");
+    diag_tts_busy=true;
+    if(++tts_clip==0U)++tts_clip;
+    tts_trace_active=true;tts_clip_start=HAL_GetTick();
+    AppLog_Printf("[TTS_TL] event=START clip=%lu tick_ms=%lu tag=%s\r\n",
+                  (unsigned long)tts_clip,(unsigned long)tts_clip_start,tts_pending.tag);
+   }
    if(!transmit(command,strlen(command))||!transmit("\r",1))return -4;
   }
  }
@@ -207,6 +226,7 @@ static int transact(const char *command,const char *expected,uint32_t timeout,At
    }
    if(!strncmp(parser.line,"+QTTS:",6)) {
     tts_playing=false;diag_tts_busy=false;
+    finish_tts_trace("URC");
     continue;
    }
    const char *line=parser.line;
@@ -421,11 +441,12 @@ static bool service_tts(void) {
  if(!modem_at_ready)return true;
  uint32_t now=HAL_GetTick();
  if(tts_playing && (uint32_t)(now-tts_started_at)>=10000U)tts_playing=false;
+ if(tts_trace_active && now-tts_clip_start>=10000U)finish_tts_trace("NO_URC");
  if(!AppTts_PollDispatch(tts_playing,&tts_pending))return true;
  if(tts_pending.interrupt && tts_playing) {
   int stop_res=transaction("AT+QTTS=0",NULL,800U);
   if(stop_res==-5)return false;
-  if(stop_res==0)diag_tts_busy=false;
+  if(stop_res==0){diag_tts_busy=false;finish_tts_trace("STOPPED");}
   tts_playing=false;
   network_delay(40U);
  }
@@ -433,6 +454,7 @@ static bool service_tts(void) {
  /* A missing final result still leaves speech possibly in flight. */
  int res=transact(tts_pending.command,NULL,1800U,AT_TTS_START);
  if(res==-1) {
+  finish_tts_trace("REJECTED");
   int stop_res=transaction("AT+QTTS=0",NULL,800U);
   if(stop_res==-5)return false;
   prev_tts_busy=stop_res==0?false:prev_tts_busy && diag_tts_busy;
@@ -441,12 +463,13 @@ static bool service_tts(void) {
   res=transact(tts_pending.command,NULL,1800U,AT_TTS_START);
  }
  if(res==0) {
-  tts_playing=true;
+  tts_playing=diag_tts_busy; /* A completion URC can arrive before the final OK. */
   tts_started_at=HAL_GetTick();
   AppLog_Printf("[TTS] speak=%s\r\n",tts_pending.tag);
  } else if(res==-5) {
   return false;
  } else {
+  finish_tts_trace(res==-1?"REJECTED":"START_FAILED");
   if(res==-1)diag_tts_busy=prev_tts_busy; /* Explicit rejection did not start new speech. */
   if(res<=-2)modem_at_ready=false;
   AppLog_Printf("[TTS] skipped=%s res=%d\r\n",tts_pending.tag,res);
@@ -494,7 +517,14 @@ static bool finish_command(bool *refresh) {
   };
   AppTts_SpeakAction(&tts,true);
  }
+ const uint32_t ack_start=HAL_GetTick(),tts_at_ack=tts_trace_active?tts_clip:0U;
  const bool sent=publish_ack(&working,&reply.output,reason);
+ if(sent && reply.result==CONTROL_APPLIED && working_in_session) {
+  const uint32_t at=HAL_GetTick();
+  AppLog_Printf("[NET_LAT] kind=APPLIED tick_ms=%lu total_ms=%lu pub_ms=%lu tts_rx=%lu tts_tx=%lu\r\n",
+                (unsigned long)at,(unsigned long)(at-working.tick),(unsigned long)(at-ack_start),
+                (unsigned long)working.tts_at_receive,(unsigned long)tts_at_ack);
+ }
  /* Count a newly applied command only after the business ACK has its own PUBACK. */
  if(sent && reply.result==CONTROL_APPLIED && working_in_session && !first_cmd_applied) {
   first_cmd_applied=true;
@@ -696,13 +726,17 @@ void AppNet_Run(void *argument) {
    sample.tts_muted=AppTts_IsMuted(); /* The LCD and IR remote both change this applied mute state. */
    if(Net_Telemetry(payload,sizeof payload,config.device,boot,&sample,config.fan_levels_version)<0)break;
    (void)snprintf(topic,sizeof topic,"ecovision/%s/telemetry",config.device);
+   const uint32_t publish_at=HAL_GetTick(),tts_at_publish=tts_trace_active?tts_clip:0U;
    if(!publish(topic,payload,false))break;
    const uint32_t puback_at=HAL_GetTick();
+   AppLog_Printf("[NET_LAT] kind=TELEMETRY tick_ms=%lu total_ms=%lu tts_tx=%lu\r\n",
+                 (unsigned long)puback_at,(unsigned long)(puback_at-publish_at),(unsigned long)tts_at_publish);
    taskENTER_CRITICAL();
    diag.has_puback=true;diag.last_puback_tick=puback_at;
    taskEXIT_CRITICAL();
    if(!first_puback) { /* Legacy telemetry and status messages do not mark this milestone. */
     first_puback=true;
+    AppTts_SetNetwork(true);
     timeline("FIRST_PUBACK",puback_at);
    }
    AppLog_Printf("[NET] PUBACK seq=%lu bytes=%u temp_valid=%u vision_valid=%u\r\n",(unsigned long)sample.seq,(unsigned)strlen(payload),sample.temp_valid?1U:0U,sample.vision_valid?1U:0U);
@@ -732,6 +766,7 @@ void AppNet_Run(void *argument) {
    }
   }
 backoff:
+  AppTts_SetNetwork(false); /* The speech queue never creates its own AT transaction. */
   reconnect_t0=HAL_GetTick();
   timeline_reason="RECONNECT"; /* Start the next attempt when entering its backoff. */
   first_puback=false;first_cmd_applied=false;working_in_session=false;

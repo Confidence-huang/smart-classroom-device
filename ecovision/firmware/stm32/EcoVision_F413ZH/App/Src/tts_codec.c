@@ -5,6 +5,8 @@
 
 #define TTS_U8_MOVEMENT        "\xE8\xAD\xA6\xE5\x91\x8A\xEF\xBC\x8C\xE6\xA3\x80\xE6\xB5\x8B\xE5\x88\xB0\xE8\xAE\xBE\xE5\xA4\x87\xE8\xA2\xAB\xE7\xA7\xBB\xE5\x8A\xA8" /* Device movement warning. */
 /* Pre-verified UTF-8 byte literals (pure ASCII source for cross-compiler safety). */
+#define TTS_U8_NETWORK_DOWN "\xE7\xBD\x91\xE7\xBB\x9C\xE8\xBF\x9E\xE6\x8E\xA5\xE4\xB8\xAD\xE6\x96\xAD\xEF\xBC\x8C\xE6\x9C\xAC\xE5\x9C\xB0\xE6\x8E\xA7\xE5\x88\xB6\xE7\xBB\xA7\xE7\xBB\xAD" /* Network interrupted; local control continues. */
+#define TTS_U8_NETWORK_UP   "\xE7\xBD\x91\xE7\xBB\x9C\xE5\xB7\xB2\xE6\x81\xA2\xE5\xA4\x8D" /* Network restored. */
 #define TTS_U8_BOOT            "\xE7\xBB\xBF\xE6\x99\xBA\xE5\xBE\xAE\xE8\xA7\x86\xE7\xB3\xBB\xE7\xBB\x9F\xE5\xB7\xB2\xE5\x90\xAF\xE5\x8A\xA8"
 #define TTS_U8_WATCHDOG        "\xE8\xAD\xA6\xE5\x91\x8A\xEF\xBC\x8C\xE7\xB3\xBB\xE7\xBB\x9F\xE6\xA3\x80\xE6\xB5\x8B\xE5\x88\xB0\xE5\xBC\x82\xE5\xB8\xB8\xE5\xB9\xB6\xE5\xB7\xB2\xE8\x87\xAA\xE5\x8A\xA8\xE9\x87\x8D\xE5\x90\xAF\xE6\x81\xA2\xE5\xA4\x8D"
 #define TTS_U8_MUTE_ON         "\xE8\xAF\xAD\xE9\x9F\xB3\xE6\x92\xAD\xE6\x8A\xA5\xE5\xB7\xB2\xE9\x9D\x99\xE9\x9F\xB3"
@@ -529,6 +531,7 @@ bool TtsPolicy_ToggleMute(TtsPolicy *policy)
         policy->pending_action.type = TTS_ACT_NONE;
         policy->pending_auto = TTS_AUTO_NONE;
         policy->movement_pending = false; /* Unmuting must not replay an interrupted episode. */
+        policy->network_pending = false;
         policy->recovery_pending = false;
         policy->mute_farewell_pending = true;
     }
@@ -540,6 +543,21 @@ bool TtsPolicy_ToggleMute(TtsPolicy *policy)
         policy->action_interrupt = true;
     }
     return policy->muted;
+}
+
+/* Establish a silent boot baseline. Following retries within one outage stay silent. */
+void TtsPolicy_SetNetwork(TtsPolicy *policy, uint32_t now, bool online)
+{
+    if (!policy->network_seen) {
+        policy->network_seen = online;
+        policy->network_online = online;
+        return;
+    }
+    if (online == policy->network_online) return;
+    policy->network_online = online;
+    const unsigned direction = online ? 1U : 0U;
+    policy->network_pending = !policy->muted && (!(policy->network_spoken & (1U << direction)) ||
+        now - policy->last_network_at[direction] >= TTS_NETWORK_COOLDOWN_MS);
 }
 
 static bool fill_dispatch(TtsPolicy *policy, uint32_t now, const char *utf8,
@@ -664,6 +682,17 @@ bool TtsPolicy_Poll(TtsPolicy *policy, uint32_t now, bool modem_playing, TtsDisp
     {
         policy->recovery_pending = false;
         return fill_dispatch(policy, now, TTS_U8_FAULT_RECOVERED, "FAULT_RECOVERED", false, out);
+    }
+
+    /* The latest network edge waits for an idle modem, behind fault and user feedback. */
+    if (policy->network_pending && !modem_playing && since_last >= TTS_MIN_GAP_MS)
+    {
+        const unsigned direction = policy->network_online ? 1U : 0U;
+        policy->network_pending = false;
+        policy->network_spoken |= (uint8_t)(1U << direction);
+        policy->last_network_at[direction] = now;
+        return fill_dispatch(policy, now, direction ? TTS_U8_NETWORK_UP : TTS_U8_NETWORK_DOWN,
+                             direction ? "NET_RESTORED" : "NET_LOST", false, out);
     }
 
     /* Movement waits for an idle modem, behind fault and user command feedback. */

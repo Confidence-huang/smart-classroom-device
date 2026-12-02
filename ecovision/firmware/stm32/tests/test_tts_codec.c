@@ -211,6 +211,36 @@ static void test_movement_one_shot(void)
     assert(strcmp(dispatch.tag, "DEVICE_MOVED") == 0);
 }
 
+static void test_network_edges(void)
+{
+    TtsPolicy p;
+    TtsDispatch d;
+    TtsPolicy_Init(&p, false);
+    assert(TtsPolicy_Poll(&p, 0U, false, &d));
+    TtsPolicy_SetNetwork(&p, 1000U, false);
+    TtsPolicy_SetNetwork(&p, 3000U, true);
+    assert(!TtsPolicy_Poll(&p, 3000U, false, &d)); /* Boot and first connection are silent. */
+    TtsPolicy_SetNetwork(&p, 4000U, false);
+    assert(!TtsPolicy_Poll(&p, 4000U, true, &d));
+    assert(TtsPolicy_Poll(&p, 4200U, false, &d));
+    assert(strcmp(d.tag,"NET_LOST")==0 && !d.interrupt);
+    TtsPolicy_SetNetwork(&p, 6500U, false);
+    assert(!TtsPolicy_Poll(&p, 6500U, false, &d));
+    TtsPolicy_SetNetwork(&p, 6600U, true);
+    assert(TtsPolicy_Poll(&p, 6600U, false, &d));
+    assert(strcmp(d.tag,"NET_RESTORED")==0 && !d.interrupt);
+    assert(strcmp(d.command,"AT+QTTS=1,\"7F517EDC5DF26062590D\"")==0);
+    TtsPolicy_SetNetwork(&p, 10000U, false);
+    assert(!TtsPolicy_Poll(&p, 10000U, false, &d)); /* Fast flap respects cooldown. */
+    TtsPolicy_SetNetwork(&p, 11000U, true);
+    TtsPolicy_SetNetwork(&p, 22000U, false);
+    assert(TtsPolicy_ToggleMute(&p));
+    assert(TtsPolicy_Poll(&p, 23000U, false, &d));
+    assert(!TtsPolicy_ToggleMute(&p));
+    assert(TtsPolicy_Poll(&p, 24000U, false, &d));
+    assert(!TtsPolicy_Poll(&p, 28000U, false, &d)); /* No stale offline prompt after unmute. */
+}
+
 int main(void)
 {
     test_ucs2_hardware_vector();
@@ -218,6 +248,8 @@ int main(void)
     test_fault_debounce_repeat_round_robin_and_recovery();
     test_action_overwrite_auto_cooldown_and_mute();
     test_movement_one_shot();
+    test_network_edges();
+    puts("PASS: TTS network edges, idle dispatch, cooldown, mute and startup");
     puts("PASS: TTS UCS2-BE hardware vector, dynamic phrases, 18s fault repeat/round-robin, recovery, and mute toggle");
     return 0;
 }

@@ -41,6 +41,15 @@ void AppTts_SetMovement(bool moved)
     taskEXIT_CRITICAL();
 }
 
+/* Network edges use the same mute and dispatch lock as local alerts. */
+void AppTts_SetNetwork(bool online)
+{
+    const uint32_t now = HAL_GetTick();
+    taskENTER_CRITICAL();
+    TtsPolicy_SetNetwork(&tts_policy, now, online);
+    taskEXIT_CRITICAL();
+}
+
 void AppTts_UpdateFaults(uint8_t raw_fault_mask)
 {
     const uint32_t now = HAL_GetTick();
