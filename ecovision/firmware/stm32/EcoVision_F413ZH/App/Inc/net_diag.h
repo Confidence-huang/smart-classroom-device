@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 enum { NET_DIAG_CSQ_UNKNOWN = 99 };  /* EC200U uses 99 when RSSI is unavailable. */
+typedef enum { NET_UPLOAD_IDLE, NET_UPLOAD_WAIT, NET_UPLOAD_OK, NET_UPLOAD_FAIL } NetUploadState;
 
 typedef struct {
     uint32_t last_puback_tick;       /* HAL tick in milliseconds, valid if has_puback is true. */
@@ -19,6 +20,7 @@ typedef struct {
     bool mqtt_connected;
     bool mqtt_reconnecting;
     bool has_puback;                 /* At least one formal telemetry publish was acknowledged. */
+    NetUploadState upload;           /* LCD feedback from the last manual HTTPS action. */
 } NetDiagSnapshot;
 
 /* Both parsers take exactly one modem line, without the trailing OK.

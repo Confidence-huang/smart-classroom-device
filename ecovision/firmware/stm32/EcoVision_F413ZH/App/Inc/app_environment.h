@@ -11,6 +11,7 @@ typedef struct {
     uint16_t light_raw12,light_raw16;
     uint32_t sampled_at;
     int sensor_error;
+    uint32_t aht20_errors;          /* Failed AHT20 samples in this boot, including init failures. */
     bool lux_valid;
     uint16_t bh1750_raw;
     uint32_t lux_x100;

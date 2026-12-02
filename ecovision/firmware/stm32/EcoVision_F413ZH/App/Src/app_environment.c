@@ -203,6 +203,7 @@ void AppEnvironment_Run(void *argument) {
     uint32_t last_hum_comp=HAL_GetTick()-60000U;
     uint32_t last_baseline_save=HAL_GetTick();
     unsigned bus_fail_streak=0U, sgp30_fail_streak=0U;
+    uint32_t aht20_errors=0U;
     bool have_baseline=false, baseline_restore_pending=false;
     uint16_t saved_eco2_base=0U, saved_tvoc_base=0U;
     if(__HAL_I2C_GET_FLAG(&hi2c1,I2C_FLAG_BUSY)!=RESET) {
@@ -274,6 +275,8 @@ void AppEnvironment_Run(void *argument) {
         if(!initialized) initialized=AHT20_Init()==AHT20_OK;
         AHT20_SampleTypeDef sample;
         next.sensor_error=initialized?AHT20_Read(&sample):AHT20_ERR_NACK;
+        if(next.sensor_error!=AHT20_OK && aht20_errors<UINT32_MAX)++aht20_errors;
+        next.aht20_errors=aht20_errors;
         if(next.sensor_error==AHT20_OK) {
             next.th_valid=true;
             next.temp_x100=median3_push(&temp_flt,sample.temp_x100);

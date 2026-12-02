@@ -91,3 +91,19 @@ ack.schema.json字段：v/device_id/boot_id/cmd_id/status/reason/received_at/upt
 EC200U 的串口消息无法辨认 RETAIN 标志。终端的订阅时间与 TTL 用于新鲜度检查。生产 Broker 必须限制控制账号仅能向授权设备发布非保留 cmd，并限制设备订阅自己的 cmd、发布自己的 ack。核对默认及通配规则，确认它们未额外允许保留发布。
 
 启用远控前，暂停目标设备的远控接入。在 Broker 的保留消息管理中核对准确的 cmd 主题。管理员可删除发现的遗留 cmd 条目，保留 status 遗嘱。随后用独立 MQTT 3.1.1 客户端，以设备权限和 clean session 核对首次订阅及同 ID 断线重连。两次都需要 SUBACK QoS 1，且未收到保留消息。保留发布的拒绝测试使用独立测试主题或隔离 Broker。若授权或保留状态无法确认，私有配置保持远控关闭。
+
+## 9. EC200U HTTPS 诊断上传
+
+在 LCD 推摇杆左或右到 `4G DIAG`，再向上推一次。页面先显示 `UPLOAD WAIT`。仅在有移动数据、可信时间、空闲 AT 串口且 MQTT 和语音均无在途操作时，网络任务向 `POST /api/device/diag-report` 发起 HTTPS 请求。云端确认后显示 `UPLOAD OK`，配置、证书、移动数据或请求失败时显示 `UPLOAD FAIL`。4G 射频关闭时等待恢复。若 LTE 和 PDP 可用，MQTT 掉线期间也可以上传。
+
+### 每台设备的配置
+
+1. 在云端私有配置为当前设备登记独立 token，域名需由 HTTPS 反代转发到控制服务。设备和云端私下使用同一个 token。
+2. 在独立的私有 JSON 中填写 `host`（仅 DNS 名）和 `token`。执行 `provision_network.py --diag-settings <私有JSON绝对路径>`。结合当前设备的 `--legacy-compat`、`--remote-control`、`--fan-levels-v11` 选择，保持原有 MQTT 功能。输出 `network-config-diag.bin`，包含从 `0x08160000` 开始的原格式记录和位于 `0x08161800` 的 HTTPS 记录。先回读并备份原私有区，单独核对私有区写入与回读。普通应用 HEX 仅覆盖应用区，旧设备私有配置可继续启动原 MQTT 链路。
+3. 将能验证目标域名的 CA PEM 安装到 EC200U 的 `UFS:ev-http-ca.pem`。HTTPS 使用 TLS 1.2 和独立的 SSL context 1，验证证书、目标主机名和有效期。正式域名证书更新后复核信任链。[移远 EC200U HTTP(S) 应用手册](https://quectel.com/content/uploads/2024/05/Quectel_EC200UEG91xUEG915G_Series_HTTPS_Application_Note_V1.3.pdf)
+
+### 版本与实板验收
+
+上传报告包含当前启动复位原因、AHT20 失败取样累计数、K230 协议错误累计数及最近八条启动或重连里程碑。`config_version` 表示当前生效值，`config_seen_version` 记录本次开机已尝试的最高版本。上传响应可携带更高版本的 `log_level` 与 `diag_interval_s`。`quiet` 减少遥测与命令详细耗时日志，基础 PUBACK 和里程碑继续记录。有效采样间隔为 12–120 秒。新配置在 RAM 试用，诊断采样失败或超时后恢复上一份有效配置，重启从默认参数开始。
+
+先核对正常 LTE/MQTT 下上传一次，检查网页「设备上传诊断」及 LCD 回显。再在受控台架只中断 MQTT，保持 LTE/PDP 可用，向上推并核对云端收到同一启动 ID 的报告。传入更高版本和合法间隔后再次上传，核对当前版本。模拟采样失败时复核最高尝试版本与实际生效版本，重复发送同一失败版本时核对板端仍使用上一份。最后检查遥测与本地控制恢复。

@@ -141,6 +141,9 @@ bool LcdView_RenderNetDiag(uint8_t *pixels,size_t size,const NetDiagSnapshot *di
     if(diag->has_puback) (void)snprintf(line,sizeof line,"PUB: %luS AGO",(unsigned long)((now-diag->last_puback_tick)/1000U));
     else (void)snprintf(line,sizeof line,"PUB: NONE");
     text(pixels,4U,87U,line,strlen(line)<=13U?2U:1U,0xFFFFU);
+    const char *upload=diag->upload==NET_UPLOAD_OK?"UPLOAD OK":diag->upload==NET_UPLOAD_FAIL?"UPLOAD FAIL":
+        diag->upload==NET_UPLOAD_WAIT?"UPLOAD WAIT":"UP: UPLOAD";
+    text(pixels,4U,105U,upload,1U,0xFFFFU);
     text(pixels,4U,118U,"L/R: PAGE   OK: MENU",1U,0xFFFFU);
     return true;
 }

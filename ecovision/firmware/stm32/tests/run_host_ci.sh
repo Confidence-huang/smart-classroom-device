@@ -42,6 +42,7 @@ python3 -B ../check_syntax.py ../src/main.py
 run_c_test vision_protocol "$tests/test_vision_protocol.c" "$app/Src/vision_protocol.c"
 run_c_test net_codec "$tests/test_net_codec.c" "$app/Src/net_codec.c"
 run_c_test net_diag "$tests/test_net_diag.c" "$app/Src/net_diag.c"
+run_c_test net_diag_upload "$tests/test_net_diag_upload.c" "$app/Src/net_diag_upload.c" "$app/Src/net_codec.c"
 run_c_test net_event_log "$tests/test_net_event_log.c" "$app/Src/net_event_log.c"
 run_c_test net_command "$tests/test_net_command.c" "$app/Src/net_command.c"
 run_c_test net_recovery "$tests/test_net_recovery.c" "$app/Src/net_recovery.c"

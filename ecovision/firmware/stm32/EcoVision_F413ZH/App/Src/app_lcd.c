@@ -88,6 +88,10 @@ bool AppLcd_Init(void) {
 bool AppLcd_NeedsRefresh(uint32_t elapsed_ms) {
     const NavKey key = AppNav_Take();
     if (key == NAV_NONE) return elapsed_ms >= (page == CONTROLS ? 150U : 1000U);
+    if (page == NET_DIAG && key == NAV_UP) {
+        AppNet_RequestDiagUpload();
+        return true;
+    }
     if (key == NAV_CENTER) {
         panel_busy = false;
         if (page != CONTROLS) {

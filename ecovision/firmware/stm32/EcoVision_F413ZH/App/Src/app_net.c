@@ -5,6 +5,7 @@
 #include "app_uart_dma.h"
 #include "net_codec.h"
 #include "net_command.h"
+#include "net_diag_upload.h"
 #include "net_publish.h"
 #include "net_recovery.h"
 #include "app_log.h"
@@ -52,7 +53,14 @@ static unsigned qeng_rejections;
 static bool diag_try_csq;
 static NetDiagSnapshot diag={.qeng_supported=true,.csq_rssi=NET_DIAG_CSQ_UNKNOWN};
 static NetDiagSnapshot diag_sample; /* Parse outside the critical section and off the task stack. */
-enum { DIAG_INTERVAL_MS=12000U, DIAG_TIMEOUT_MS=500U };
+enum { DIAG_TIMEOUT_MS=500U, UPLOAD_QUEUE_MS=180000U };
+static NetDiagEndpoint diag_endpoint;
+static NetDiagTimeline diag_timeline;
+static NetDiagSettingsTrial diag_settings={.active={.interval_ms=12000U}};
+static NetUploadState upload_state;
+static uint32_t upload_requested_at;
+static char http_request[1536];                         /* Includes a private header; never log it. */
+static char http_body[NET_DIAG_UPLOAD_BODY_MAX+1U];      /* Only the compact configuration is read. */
 
 /* Relative to each attempt, including its backoff. Last telemetry ACK survives retries. */
 static uint32_t reconnect_t0;
@@ -144,6 +152,17 @@ static void stage(const char *value){state=value;AppLog_Printf("[NET] state=%s\r
 void AppNet_GetDiag(NetDiagSnapshot *out) {
  taskENTER_CRITICAL();
  *out=diag;
+ out->upload=upload_state;
+ taskEXIT_CRITICAL();
+}
+
+void AppNet_RequestDiagUpload(void) {
+ const uint32_t now=HAL_GetTick();
+ taskENTER_CRITICAL();
+ if(upload_state!=NET_UPLOAD_WAIT) {
+  upload_requested_at=now;
+  upload_state=NET_UPLOAD_WAIT;
+ }
  taskEXIT_CRITICAL();
 }
 
@@ -163,6 +182,7 @@ void AppNet_RecordEvent(NetEventKind kind, uint8_t value, bool led) {
 }
 
 static void timeline(const char *event,uint32_t at) {
+ NetDiag_AddMilestone(&diag_timeline,timeline_reason,event,at-reconnect_t0);
  AppLog_Printf("[NET_TL] reason=%s event=%s dt_ms=%lu\r\n",
                timeline_reason,event,(unsigned long)(at-reconnect_t0));
 }
@@ -200,7 +220,7 @@ static bool transmit_bounded(const void *p,size_t n,uint32_t timeout) {
 static bool transmit(const void *p,size_t n) {
  return transmit_bounded(p,n,600U);
 }
-typedef enum { AT_STANDARD, AT_DIAGNOSTIC, AT_SYNC_AFTER_DIAG, AT_TTS_START } AtTransaction;
+typedef enum { AT_STANDARD, AT_DIAGNOSTIC, AT_SYNC_AFTER_DIAG, AT_TTS_START, AT_HTTP_BODY } AtTransaction;
 
 /* A text result is accepted only together with final OK; asynchronous MQTT URCs
  * may precede or follow OK. RF queries and the recovery fence have ordered replies. */
@@ -251,6 +271,11 @@ static int transact(const char *command,const char *expected,uint32_t timeout,At
     continue;
    }
    const char *line=parser.line;
+   if(kind==AT_HTTP_BODY && line[0]=='{') {
+    if(http_body[0] || strlen(line)>NET_DIAG_UPLOAD_BODY_MAX)return -3;
+    memcpy(http_body,line,strlen(line)+1U);
+    continue;
+   }
    if(!strncmp(line,"+QMTSTAT:",9)) {
     if(!diagnostic){AppLog_Printf("[NET] modem result=%s\r\n",line);return -5;}
     link_lost=true; /* Finish draining the RF reply before reporting the asynchronous loss. */
@@ -288,24 +313,33 @@ static int transaction(const char *command,const char *expected,uint32_t timeout
  return transact(command,expected,timeout,AT_STANDARD);
 }
 
+static void check_diag_settings(uint32_t now,bool attempted,bool healthy) {
+ if(NetDiag_CheckSettings(&diag_settings,now,attempted,healthy))
+  AppLog_Printf("[NET_DIAG] config rollback active=%lu\n",(unsigned long)diag_settings.active.version);
+}
+
 /* --- Sample RF only when the network task owns a confirmed idle AT channel --- */
 static bool sample_diag(uint32_t until) {
  const uint32_t now=HAL_GetTick();
+ check_diag_settings(now,false,false);
  if(!modem_at_ready || !diag_publish_idle || tts_playing || diag_tts_busy || diag_reply_pending ||
     parser.used || parser.dropping || (int32_t)(until-now)<DIAG_TIMEOUT_MS ||
-    now-diag_sample_tick<DIAG_INTERVAL_MS)return true;
+    now-diag_sample_tick<diag_settings.active.interval_ms)return true;
 
  diag_sample_tick=now;
  diag_sample=diag; /* The network task is the sole writer. */
+ bool parsed;
  if(!diag.qeng_supported || diag_try_csq) {
   const int result=transact("AT+CSQ\r","+CSQ:",DIAG_TIMEOUT_MS,AT_DIAGNOSTIC);
+  parsed=NetDiag_ParseCsq(result==0?matched_line:NULL,&diag_sample);
+  check_diag_settings(HAL_GetTick(),true,parsed);
   if(result==-5)return false;
-  (void)NetDiag_ParseCsq(result==0?matched_line:NULL,&diag_sample);
   diag_try_csq=false; /* With QENG available, return to LTE sampling on the next slot. */
  } else {
   const int result=transact("AT+QENG=\"servingcell\"\r","+QENG:",DIAG_TIMEOUT_MS,AT_DIAGNOSTIC);
+  parsed=result==0 && NetDiag_ParseServingCell(matched_line,&diag_sample);
+  check_diag_settings(HAL_GetTick(),true,parsed);
   if(result==-5)return false;
-  const bool parsed=result==0 && NetDiag_ParseServingCell(matched_line,&diag_sample);
   if(!parsed) { /* Only a valid serving-cell reply may override CEREG registration. */
    diag_sample.lte_registered=diag.lte_registered;
    diag_sample.signal_valid=false;
@@ -368,6 +402,85 @@ static bool find_at(void) {
 static bool wait_result(const char *cmd,const char *prefix,size_t count,uint32_t timeout,int *v) {
  return transaction(cmd,prefix,timeout)==0 && Net_Result(matched_line,prefix,v,count);
 }
+
+/* HTTPS uses SSL context 1; context 0 and the active MQTT socket remain owned by MQTT. */
+static bool configure_http(void) {
+ static const char *const settings[]={
+  "AT+QSSLCFG=\"sslversion\",1,3","AT+QSSLCFG=\"seclevel\",1,1",
+  "AT+QSSLCFG=\"cacert\",1,\"UFS:ev-http-ca.pem\"","AT+QSSLCFG=\"sni\",1,1",
+  "AT+QSSLCFG=\"ignorelocaltime\",1,0","AT+QSSLCFG=\"ignoreinvalidcertsign\",1,0",
+  "AT+QSSLCFG=\"ignorecertitem\",1,0","AT+QHTTPCFG=\"contextid\",1",
+  "AT+QHTTPCFG=\"sslctxid\",1","AT+QHTTPCFG=\"requestheader\",1","AT+QHTTPCFG=\"responseheader\",0"
+ };
+ for(unsigned i=0;i<sizeof settings/sizeof settings[0];i++) {
+  if(transaction(settings[i],NULL,600U))return false; /* Fail closed on unsupported validation settings. */
+ }
+ return true;
+}
+
+static bool send_diag_report(void) {
+ EnvironmentSnapshot env;AppEnvironment_GetSnapshot(&env);
+ EvVision vis;AppVision_GetSnapshot(&vis);
+ int body=NetDiag_Report(payload,sizeof payload,config.device,boot,AppAlert_ResetReason(),HAL_GetTick(),
+                         env.aht20_errors,vis.errors,diag_settings.active.version,diag_settings.newest_version,&diag_timeline);
+ if(body<0)return false;
+ const int bytes=NetDiag_HttpRequest(http_request,sizeof http_request,&diag_endpoint,config.device,payload,(size_t)body);
+ if(bytes<0 || !configure_http())return false;
+
+ /* The module accepts exactly the declared data-mode length; no trailing CR is transmitted. */
+ const int url=snprintf(payload,sizeof payload,"https://%s" NET_DIAG_HTTP_PATH,diag_endpoint.host);
+ (void)snprintf(command_buffer,sizeof command_buffer,"AT+QHTTPURL=%d,2",url);
+ if(transaction(command_buffer,"CONNECT",2500U) || !transmit(payload,(size_t)url) ||
+    transaction(NULL,NULL,2500U))return false;
+ (void)snprintf(command_buffer,sizeof command_buffer,"AT+QHTTPPOST=%d,2,4",bytes);
+ if(transaction(command_buffer,"CONNECT",4500U) || !transmit(http_request,(size_t)bytes) ||
+    transaction(NULL,"+QHTTPPOST:",4800U))return false;
+
+ int result[3]={0,0,-1};
+ if(!Net_Result(matched_line,"+QHTTPPOST:",result,3U) &&
+    !Net_Result(matched_line,"+QHTTPPOST:",result,2U))return false;
+ if(result[0]!=0 || (result[1]!=200 && result[1]!=204))return false;
+ if(result[1]==204)return true;
+
+ /* The report was accepted. A malformed or stale settings offer never changes the active values. */
+ http_body[0]=0;
+ int read_result=-1;
+ if(result[2]>NET_DIAG_UPLOAD_BODY_MAX ||
+    transact("AT+QHTTPREAD=2","+QHTTPREAD:",2800U,AT_HTTP_BODY) ||
+    !Net_Result(matched_line,"+QHTTPREAD:",&read_result,1U) || read_result!=0)return false;
+ if(!http_body[0] || (result[2]>=0 && strlen(http_body)!=(size_t)result[2]) ||
+    !NetDiag_TrySettings(&diag_settings,http_body,HAL_GetTick())) {
+  AppLog_Printf("[NET_DIAG] configuration offer ignored\n");
+ } else {
+  AppLog_Printf("[NET_DIAG] configuration trial version=%lu\n",(unsigned long)diag_settings.active.version);
+ }
+ return true;
+}
+
+static bool service_diag_upload(bool internet_ready) {
+ const uint32_t now=HAL_GetTick();
+ taskENTER_CRITICAL();
+ if(upload_state==NET_UPLOAD_WAIT && (!diag_endpoint.host[0] || now-upload_requested_at>=UPLOAD_QUEUE_MS))
+  upload_state=NET_UPLOAD_FAIL;
+ const bool requested=upload_state==NET_UPLOAD_WAIT;
+ taskEXIT_CRITICAL();
+ if(!requested || !internet_ready || !modem_at_ready || !diag_publish_idle ||
+    tts_playing || diag_tts_busy || diag_reply_pending || parser.used || parser.dropping)return true;
+
+ const bool accepted=send_diag_report();
+ memset(http_request,0,sizeof http_request);
+ taskENTER_CRITICAL();
+ upload_state=accepted?NET_UPLOAD_OK:NET_UPLOAD_FAIL;
+ taskEXIT_CRITICAL();
+ AppLog_Printf("[NET_DIAG] upload=%s\n",accepted?"OK":"FAIL");
+ if(accepted)return true;
+
+ /* After an HTTP timeout, let a two-second data prompt expire before sending an AT fence. */
+ network_delay(2300U);
+ (void)transaction("AT+QHTTPSTOP",NULL,1000U);
+ return transact("AT+CSQ","+CSQ:",1200U,AT_SYNC_AFTER_DIAG)==0;
+}
+
 static bool random_id(void) {
  __HAL_RCC_RNG_CLK_ENABLE();RNG->CR=RNG_CR_RNGEN;
  for(unsigned i=0;i<4;i++) {
@@ -578,7 +691,7 @@ static bool finish_command(bool *refresh) {
  }
  const uint32_t ack_start=HAL_GetTick(),tts_at_ack=tts_trace_active?tts_clip:0U;
  const bool sent=publish_ack(&working,&reply.output,reason);
- if(sent && reply.result==CONTROL_APPLIED && working_in_session) {
+ if(sent && reply.result==CONTROL_APPLIED && working_in_session && !diag_settings.active.quiet) {
   const uint32_t at=HAL_GetTick();
   AppLog_Printf("[NET_LAT] kind=APPLIED tick_ms=%lu total_ms=%lu pub_ms=%lu tts_rx=%lu tts_tx=%lu\r\n",
                 (unsigned long)at,(unsigned long)(at-working.tick),(unsigned long)(at-ack_start),
@@ -707,6 +820,8 @@ void AppNet_Run(void *argument) {
  reconnect_t0=HAL_GetTick(); /* Include the boot wait in the first attempt. */
  network_delay(1600U);arm();
  bool configured=Net_ConfigDecode((const uint8_t *)0x08160000U,8192U,&config);
+ if(configured)(void)NetDiag_ReadEndpoint((const uint8_t *)(0x08160000U+NET_DIAG_ENDPOINT_OFFSET),
+                                         NET_DIAG_ENDPOINT_BYTES,&diag_endpoint);
  AppLog_Printf("[NET] private_config=%s (values not logged)\r\n",configured?"valid":"invalid");
  (void)snprintf(command_topic,sizeof command_topic,"ecovision/%s/cmd",config.device);
  (void)snprintf(ack_topic,sizeof ack_topic,"ecovision/%s/ack",config.device);
@@ -714,6 +829,8 @@ void AppNet_Run(void *argument) {
  uint32_t retry=0;uint32_t previous_temp_at=0,previous_vision_at=0;bool have_temp=false,have_vision=false;
  static const uint32_t delays[]={2000,5000,10000,30000,60000};
  for(;;) {
+  bool internet_ready=false;
+  (void)service_diag_upload(false); /* Expire unavailable requests without touching UART. */
   clock_valid=false;command_subscribed=false;inbox_start=0;inbox_size=0;
   /* Retire the UTC anchor during an extended outage before the HAL tick can wrap again. */
   taskENTER_CRITICAL();
@@ -755,6 +872,9 @@ void AppNet_Run(void *argument) {
   (void)transaction("AT+QIACT=1",NULL,150000U);
   if(transaction("AT+QIACT?","+QIACT: 1,1,",10000U))goto backoff;
   stage("TIME_SYNC");if(!sync_clock())goto backoff;
+  internet_ready=true;
+  /* A pending manual HTTPS report can succeed even if MQTT never connects. */
+  if(!service_tts() || !service_diag_upload(internet_ready))goto backoff;
   stage("TLS_CONFIG");if(!configure_tls())goto backoff;
   stage("MQTT_CONNECT");if(!connect_cloud())goto backoff;
   taskENTER_CRITICAL();
@@ -792,7 +912,7 @@ void AppNet_Run(void *argument) {
    const uint32_t publish_at=HAL_GetTick(),tts_at_publish=tts_trace_active?tts_clip:0U;
    if(!publish(topic,payload,false))break;
    const uint32_t puback_at=HAL_GetTick();
-   AppLog_Printf("[NET_LAT] kind=TELEMETRY tick_ms=%lu total_ms=%lu tts_tx=%lu\r\n",
+   if(!diag_settings.active.quiet)AppLog_Printf("[NET_LAT] kind=TELEMETRY tick_ms=%lu total_ms=%lu tts_tx=%lu\r\n",
                  (unsigned long)puback_at,(unsigned long)(puback_at-publish_at),(unsigned long)tts_at_publish);
    taskENTER_CRITICAL();
    diag.has_puback=true;diag.last_puback_tick=puback_at;
@@ -831,6 +951,7 @@ void AppNet_Run(void *argument) {
      offer_event=false;
      if(!publish_offline_event(until))goto backoff;
     }
+    if(!awaiting_output && !inbox_size && !service_diag_upload(internet_ready))goto backoff;
     network_delay(20U);
    }
   }
@@ -853,6 +974,7 @@ backoff:
     (void)drain_online_uart();
     if(!diag_reply_pending) {
      (void)service_tts();
+     if(!service_diag_upload(internet_ready))break;
      (void)sample_diag(wait_until); /* A query never consumes the next retry's backoff window. */
     }
    }
