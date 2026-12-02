@@ -82,6 +82,8 @@ def main():
                     elif re.fullmatch(r'\[NET_LAT\] kind=(?:TELEMETRY|APPLIED) tick_ms=\d+ total_ms=\d+'
                                       r'(?: pub_ms=\d+ tts_rx=\d+)? tts_tx=\d+', line):
                         record('NET_LAT', text=line)
+                    elif re.fullmatch(r'\[NET_EVENT\] (?:retry|PUBACK) seq=\d+(?: dropped=\d+)?', line):
+                        record('NET_EVENT', text=line); print(line, flush=True)
                     elif line.startswith('EcoVision F413ZH'): record('BOOT', text=line[:250])
                     elif line.startswith(('[NET] state=', '[NET] stage=', '[HEALTH]')):
                         record('NET', text=line[:250]); print(line[:250], flush=True)

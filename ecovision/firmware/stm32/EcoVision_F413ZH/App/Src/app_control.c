@@ -2,6 +2,7 @@
 #include "app_ac_demo.h"
 #include "app_environment.h"
 #include "app_log.h"
+#include "app_net.h"       /* Report B1 and applied output edges to the offline event queue. */
 #include "app_tts.h"       /* Queue feedback after publishing the applied state. */
 #include "app_vision.h"
 #include "cmsis_os.h"
@@ -245,7 +246,9 @@ ControlOutput AppControl_Poll(void) {
     /* NUCLEO MB1137 USER B1 is PC13, active high. */
     input.button_pressed=HAL_GPIO_ReadPin(GPIOC,GPIO_PIN_13)==GPIO_PIN_SET;
     taskENTER_CRITICAL();
+    const bool b1_was_locked=policy.output.mode==CONTROL_LOCAL_OFF;
     Control_Update(&policy,now,&input);
+    const bool b1_locked=policy.output.mode==CONTROL_LOCAL_OFF;
     panel_decision = choose_panel(now);
     choose_command(now);
     ControlOutput output=policy.output;
@@ -254,6 +257,8 @@ ControlOutput AppControl_Poll(void) {
 #endif
     taskEXIT_CRITICAL();
 
+    if(b1_locked!=b1_was_locked)
+        AppNet_RecordEvent(b1_locked?NET_EVENT_B1_LOCK:NET_EVENT_B1_UNLOCK,0U,false);
 
     ac.fresh_temperature=Control_TemperatureFresh(&input);
     ac.fresh_positive=input.vision_valid && input.count>0U && input.count<=20U;
@@ -413,6 +418,9 @@ void AppControl_PublishApplied(const ControlOutput *output) {
     AppAcDemo_Poll(now);
     ac_automatic(output,now,manual_sent);
     taskENTER_CRITICAL();
+    /* This point follows successful driver writes. A web command has its own ACK path. */
+    const bool applied_remote=command_state==COMMAND_WRITING && reply.result==CONTROL_APPLIED;
+    const bool local_change=!applied_remote && (applied.fan_level!=output->fan_level || applied.led!=output->led);
     applied=*output;
     const ControlPanelItem item = panel.item;
     if (panel_result != CONTROL_PANEL_IDLE) {
@@ -426,6 +434,7 @@ void AppControl_PublishApplied(const ControlOutput *output) {
         command_state=COMMAND_DONE;
     }
     taskEXIT_CRITICAL();
+    if(local_change) AppNet_RecordEvent(NET_EVENT_LOCAL_OUTPUT_CHANGE,output->fan_level,output->led);
     speak_panel_result(panel_result, item, output); /* TTS transport never blocks or owns actuators. */
 }
 

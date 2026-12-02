@@ -58,6 +58,12 @@ enum { DIAG_INTERVAL_MS=12000U, DIAG_TIMEOUT_MS=500U };
 static uint32_t reconnect_t0;
 static const char *timeline_reason="BOOT";
 static bool first_puback,first_cmd_applied,working_in_session;
+/* Static FIFO is shared with local producer tasks. Only this task can confirm its head. */
+static NetEventLog offline_events;
+static NetEvent event_to_publish;
+static bool recording_outage,event_clock_valid,event_retry_pending;
+static uint32_t event_retry_tick;
+enum { EVENT_CLOCK_MAX_AGE_MS=86400000U, EVENT_RETRY_MS=30000U, EVENT_IDLE_MS=4000U };
 static uint8_t working_prev_fan;
 static bool working_prev_led;
 
@@ -138,6 +144,21 @@ static void stage(const char *value){state=value;AppLog_Printf("[NET] state=%s\r
 void AppNet_GetDiag(NetDiagSnapshot *out) {
  taskENTER_CRITICAL();
  *out=diag;
+ taskEXIT_CRITICAL();
+}
+
+/* Capture event time at occurrence, using the most recent trusted UTC across reconnects. */
+void AppNet_RecordEvent(NetEventKind kind, uint8_t value, bool led) {
+ const uint32_t now=HAL_GetTick();
+ taskENTER_CRITICAL();
+ if(recording_outage) {
+  const uint32_t age=now-utc_tick;
+  const bool trusted=event_clock_valid && age<EVENT_CLOCK_MAX_AGE_MS;
+  (void)NetEventLog_Push(&offline_events,(NetEvent){
+   .kind=kind,.value=value,.led=led,.uptime_ms=now,.time_valid=trusted,
+   .ts_utc=trusted?utc_base+age/1000U:0U
+  });
+ }
  taskEXIT_CRITICAL();
 }
 
@@ -365,33 +386,71 @@ static bool sync_clock(void) {
   if(transaction("AT+QNTP=1,\"pool.ntp.org\"","+QNTP:",65000U)||strncmp(matched_line,"+QNTP: 0,",9))return false;
   if(transaction("AT+CCLK?","+CCLK:",5000U)||!Net_ClockUTC(matched_line,&epoch))return false;
  }
- utc_base=epoch;utc_tick=HAL_GetTick();clock_valid=true;
+ taskENTER_CRITICAL();
+ utc_base=epoch;utc_tick=HAL_GetTick();clock_valid=true;event_clock_valid=true;
+ taskEXIT_CRITICAL();
  AppLog_Printf("[NET] trusted_utc=%lu source=%s\r\n",(unsigned long)epoch,trusted?"NETWORK_NITZ":"NTP");return true;
 }
 static uint32_t utc_now(void){return utc_base+(uint32_t)(HAL_GetTick()-utc_tick)/1000U;}
+typedef struct { uint32_t prompt_ms, ack_ms; } PublishWait;
+
 static int begin_publish(void *context,const char *name,uint16_t id,bool retain,size_t length) {
- (void)context;
+ const PublishWait *wait=context;
  int n=snprintf(command_buffer,sizeof command_buffer,"AT+QMTPUBEX=0,%u,1,%u,\"%s\",%u",id,retain?1U:0U,name,(unsigned)length);
  if(n<0 || (size_t)n>=sizeof command_buffer)return -4;
- return transaction(command_buffer,">",10000U);
+ return transaction(command_buffer,">",wait?wait->prompt_ms:10000U);
 }
 static bool write_publish_payload(void *context,const char *data,size_t length) {
  (void)context;return transmit(data,length);
 }
 static bool finish_publish(void *context,uint16_t id) {
- (void)context;int v[3]={-1,-1,-1};bool ack=wait_result(NULL,"+QMTPUBEX:",3,20000U,v);
+ const PublishWait *wait=context;
+ int v[3]={-1,-1,-1};bool ack=wait_result(NULL,"+QMTPUBEX:",3,wait?wait->ack_ms:20000U,v);
  if(!ack||v[0]!=0||v[1]!=id||v[2]!=0){AppLog_Printf("[NET] PUBACK failed matched=%u result=%d,%d,%d expected_id=%u\r\n",ack?1U:0U,v[0],v[1],v[2],id);return false;}
  return true;
 }
-static bool publish(const char *name,const char *data,bool retain) {
+static bool publish_with_wait(const char *name,const char *data,bool retain,PublishWait *wait) {
  if(++message_id==0)message_id=1;
- const NetPublishIo io={NULL,begin_publish,write_publish_payload,finish_publish};
+ const NetPublishIo io={wait,begin_publish,write_publish_payload,finish_publish};
  bool missing_prompt=false;
  diag_publish_idle=false; /* Keep optional RF queries out of a failed or incomplete publish. */
  bool result=Net_PublishFixed(&io,name,data,message_id,retain,&missing_prompt);
  diag_publish_idle=result;
  if(missing_prompt)AppLog_Printf("[NET] missing prompt; completed declared payload once; matching PUBACK=%u id=%u\r\n",result?1U:0U,message_id);
  return result;
+}
+static bool publish(const char *name,const char *data,bool retain) {
+ return publish_with_wait(name,data,retain,NULL);
+}
+
+/* Send one record inside a fresh telemetry slot. A failed ACK leaves the head untouched. */
+static bool publish_offline_event(uint32_t until) {
+ const uint32_t now=HAL_GetTick();
+ if(!first_puback || tts_playing || diag_tts_busy || !diag_publish_idle ||
+    !modem_at_ready || diag_reply_pending || parser.used || parser.dropping ||
+    (int32_t)(until-now)<EVENT_IDLE_MS || (event_retry_pending && now-event_retry_tick<EVENT_RETRY_MS))return true;
+
+ taskENTER_CRITICAL();
+ const bool ready=NetEventLog_Peek(&offline_events,&event_to_publish);
+ const uint32_t dropped=offline_events.dropped;
+ taskEXIT_CRITICAL();
+ if(!ready)return true;
+ if(NetEvent_Format(payload,sizeof payload,config.device,boot,&event_to_publish,dropped)<0)return true;
+
+ (void)snprintf(topic,sizeof topic,"ecovision/%s/events",config.device);
+ PublishWait wait={750U,900U}; /* Reserve the longer waits for live telemetry and commands. */
+ if(!publish_with_wait(topic,payload,false,&wait)) {
+  event_retry_pending=true;event_retry_tick=HAL_GetTick();
+  AppLog_Printf("[NET_EVENT] retry seq=%lu\r\n",(unsigned long)event_to_publish.seq);
+  return false; /* Existing recovery resynchronizes a possibly incomplete MQTT transaction. */
+ }
+ taskENTER_CRITICAL();
+ (void)NetEventLog_Confirm(&offline_events,event_to_publish.seq);
+ taskEXIT_CRITICAL();
+ event_retry_pending=false;
+ AppLog_Printf("[NET_EVENT] PUBACK seq=%lu dropped=%lu\r\n",
+               (unsigned long)event_to_publish.seq,(unsigned long)dropped);
+ return true;
 }
 static bool publish_ack(const ReceivedCommand *item, const ControlOutput *output,
                         const char *reason) {
@@ -656,6 +715,10 @@ void AppNet_Run(void *argument) {
  static const uint32_t delays[]={2000,5000,10000,30000,60000};
  for(;;) {
   clock_valid=false;command_subscribed=false;inbox_start=0;inbox_size=0;
+  /* Retire the UTC anchor during an extended outage before the HAL tick can wrap again. */
+  taskENTER_CRITICAL();
+  if(event_clock_valid && HAL_GetTick()-utc_tick>=EVENT_CLOCK_MAX_AGE_MS)event_clock_valid=false;
+  taskEXIT_CRITICAL();
   modem_at_ready=false;tts_playing=false;
   stage("AT_WAIT");
   if(!find_at()){AppLog_Printf("[NET] AT no response UART6 PG14/PG9\r\n");goto backoff;}
@@ -733,6 +796,7 @@ void AppNet_Run(void *argument) {
                  (unsigned long)puback_at,(unsigned long)(puback_at-publish_at),(unsigned long)tts_at_publish);
    taskENTER_CRITICAL();
    diag.has_puback=true;diag.last_puback_tick=puback_at;
+   recording_outage=false; /* Only a formal telemetry PUBACK closes the recording interval. */
    taskEXIT_CRITICAL();
    if(!first_puback) { /* Legacy telemetry and status messages do not mark this milestone. */
     first_puback=true;
@@ -748,6 +812,7 @@ void AppNet_Run(void *argument) {
     else AppLog_Printf("[NET] legacy consumer publish failed; official path remains primary\r\n");
    }
    uint32_t until=now+5000U;
+   bool offer_event=true; /* Each successful live telemetry publish grants one backfill slot. */
    while((int32_t)(HAL_GetTick()-until)<0) {
     bool refresh=false;
     if((command_subscribed || diag_tts_busy || diag_reply_pending) && !drain_online_uart())goto backoff;
@@ -762,6 +827,10 @@ void AppNet_Run(void *argument) {
        ac_on_now!=sample.ac_on || ac_temp_now!=sample.ac_temp_c || ac_mode_now!=sample.ac_mode ||
        AppTts_IsMuted()!=sample.tts_muted)break; /* Tell the web when mute changes without an actuator write. */
     if(!awaiting_output && !inbox_size && !sample_diag(until))goto backoff;
+    if(offer_event && !awaiting_output && !inbox_size) {
+     offer_event=false;
+     if(!publish_offline_event(until))goto backoff;
+    }
     network_delay(20U);
    }
   }
@@ -771,6 +840,7 @@ backoff:
   timeline_reason="RECONNECT"; /* Start the next attempt when entering its backoff. */
   first_puback=false;first_cmd_applied=false;working_in_session=false;
   taskENTER_CRITICAL();
+  recording_outage=diag.has_puback;
   diag.mqtt_connected=false;diag.mqtt_reconnecting=true;
   if(!modem_at_ready){diag.lte_registered=false;diag.signal_valid=false;diag.csq_rssi=NET_DIAG_CSQ_UNKNOWN;}
   taskEXIT_CRITICAL();

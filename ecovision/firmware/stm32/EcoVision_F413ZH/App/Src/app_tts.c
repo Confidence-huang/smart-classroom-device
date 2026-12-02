@@ -1,5 +1,6 @@
 /* Producer tasks only enqueue lightweight voice events; networkTask owns UART6 AT+QTTS. */
 #include "app_tts.h"
+#include "app_net.h" /* Reuse the confirmed sensor edges, independent of whether speech is muted. */
 #include "cmsis_os.h"
 #include "main.h"
 
@@ -60,8 +61,18 @@ void AppTts_UpdateFaults(uint8_t raw_fault_mask)
         filtered &= (uint8_t)TTS_FAULT_LOCAL_LOCK;
     }
     taskENTER_CRITICAL();
+    const uint8_t previous = tts_policy.active_faults;
     TtsPolicy_UpdateFaults(&tts_policy, now, filtered);
+    const uint8_t active = tts_policy.active_faults, changed = previous ^ active;
     taskEXIT_CRITICAL();
+    if (changed & TTS_FAULT_SENSOR) {
+        AppNet_RecordEvent(active & TTS_FAULT_SENSOR ? NET_EVENT_SENSOR_FAULT : NET_EVENT_SENSOR_RECOVER,
+                           NET_EVENT_AHT20, false);
+    }
+    if (changed & TTS_FAULT_VISION) {
+        AppNet_RecordEvent(active & TTS_FAULT_VISION ? NET_EVENT_SENSOR_FAULT : NET_EVENT_SENSOR_RECOVER,
+                           NET_EVENT_K230, false);
+    }
 }
 
 bool AppTts_ToggleMute(void)

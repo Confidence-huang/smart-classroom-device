@@ -1,6 +1,7 @@
 #include "app_control.h"
 #include "app_ac_demo.h"
 #include "app_environment.h"
+#include "app_net.h"
 #include "app_tts.h"
 #include "app_vision.h"
 #include "stm32f4xx_hal.h"
@@ -16,6 +17,11 @@ static uint8_t ac_temperature, ac_mode_sent;
 static AcModuleResult ac_module_result;
 static unsigned voice_requests;
 static TtsActionRequest last_voice;
+/* Host control tests run without the modem. The FIFO has its own host tests. */
+void AppNet_RecordEvent(NetEventKind kind, uint8_t value, bool led) {
+    (void)kind;(void)value;(void)led;
+}
+
 void AppTts_SpeakAction(const TtsActionRequest *request, bool interrupt) {
     assert(critical_depth == 0 && interrupt);
     last_voice = *request;

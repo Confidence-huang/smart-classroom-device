@@ -39,6 +39,11 @@ seq为uint32，第一帧可为0；后续`delta=(new-old) mod 2^32`，仅0<delta<
 | ecovision/{device_id}/telemetry | STM32经EC200U→云端 | 1 | false |
 | ecovision/{device_id}/cmd | 云端授权服务→终端 | 1 | false，收到保留命令拒绝 |
 | ecovision/{device_id}/ack | 终端→云端 | 1 | false |
+| ecovision/{device_id}/events | 终端→云端（断网历史补报） | 1 | false |
+
+设备从已在线转入退避时开始记录，直到恢复后的首条正式遥测收到 PUBACK。24 条 RAM 队列保留先收到的事件，满时丢弃新事件并增加本次开机的累计 `dropped_total`。一次实时遥测确认最多开放一条补报机会，事件凭对应的消息 ID 和 PUBACK 出队。
+
+补报版本 `1.0.0`，身份为 `device_id`、`boot_id`、`seq`。原始 `uptime_ms` 始终记录，可信 UTC 通过 `ts_utc`（秒）和 `time_valid: true` 提供，未校时或时间锚点过期时为 `null/false`。允许 `B1_LOCK`、`B1_UNLOCK`、`SENSOR_FAULT`、`SENSOR_RECOVER` 和 `LOCAL_OUTPUT_CHANGE`。故障记录带 `sensor`（AHT20 或 K230），输出变化带实写成功的 `fan_level` 与 `led_out`。
 | ecovision/{device_id}/status | 终端/其遗嘱→云端 | 1 | true |
 
 device_id为`[a-z0-9][a-z0-9_-]{0,31}`，例如ev001；载荷device_id必须匹配主题与凭据ACL。设备仅能发布自己的上行并订阅自己的cmd；云端服务可发白名单设备cmd。浏览器不持有Broker管理员凭据。role不从消息自报，鉴权由服务与Broker ACL提供。
