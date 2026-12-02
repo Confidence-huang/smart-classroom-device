@@ -8,11 +8,18 @@ static volatile unsigned pending;
 static AlertPolicy policy;
 static volatile uint32_t beats[HEALTH_COUNT];
 static bool watchdog_started, failed;
+static const char *reset_reason = "UNKNOWN";
 
 void AppAlert_Init(void) {
     if(__HAL_RCC_GET_FLAG(RCC_FLAG_IWDGRST))pending|=ALERT_SYSTEM;
+    if (__HAL_RCC_GET_FLAG(RCC_FLAG_IWDGRST) || __HAL_RCC_GET_FLAG(RCC_FLAG_WWDGRST)) reset_reason = "WATCHDOG";
+    else if (__HAL_RCC_GET_FLAG(RCC_FLAG_SFTRST)) reset_reason = "SOFTWARE";
+    else if (__HAL_RCC_GET_FLAG(RCC_FLAG_LPWRRST)) reset_reason = "LOW_POWER";
+    else if (__HAL_RCC_GET_FLAG(RCC_FLAG_PORRST) || __HAL_RCC_GET_FLAG(RCC_FLAG_BORRST)) reset_reason = "POWER";
+    else if (__HAL_RCC_GET_FLAG(RCC_FLAG_PINRST)) reset_reason = "PIN";
     __HAL_RCC_CLEAR_RESET_FLAGS();
 }
+const char *AppAlert_ResetReason(void) { return reset_reason; }
 void AppAlert_Control(bool vision, bool automatic, bool remote, uint8_t fan, uint8_t led) {
     unsigned events=AlertPolicy_Update(&policy,HAL_GetTick(),vision,automatic,remote,fan,led);
     taskENTER_CRITICAL();

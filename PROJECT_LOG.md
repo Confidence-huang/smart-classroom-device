@@ -4,6 +4,8 @@
 
 ## 当前快照
 
+- 2026-12-02 EC200U Batch 2 本地候选具备断网／恢复语音、播报与遥测及回执耗时记录、24 条断网事件补报。配套部署云端与 Broker 事件权限后再做台架试烧。Batch 1 的 130 s 射频复测已通过，LCD 切页由用户确认验收成功。
+
 - 2026-11-30 完整接线交接：基于main 7679de6重整MODULE-WIRING.md，补齐I2C 50kHz、SGP30/板载LIS2DH12、K230/EC200U、UART5红外、F103软件SPI OLED、LCD/NAV、灯扇及电源共地；窗户4af0d95和微动限位单列试验/建议，未混入main已验收资源。README新增入口；按用户授权已上传docs/full-wiring-20261130并创建PR #50（https://github.com/Confidence-huang/smart-classroom-device/pull/50），未合并main，最新CI以PR检查为准。仅文档，无新固件/烧录/硬件验收。
 
 - 2026-11-30 防移动候选增加一次性中文语音、NAV 六行菜单和静音遥测。NUCLEO-F413ZH A3 是 PC1 / ADC1_IN11，NAV 用独立注入 rank，环境任务串行采样。若用飞线，接 LCD A3 到 CN9-7 并共地。
@@ -89,6 +91,10 @@
 - `check_syntax.py`：不运行板端代码的主机语法检查。
 
 ## 近期任务记录
+
+- 2026-12-02 EC200U Batch 2 候选：第 59 次 git `c0267e29fd92a7db35010e205d9de8bb3a068f25` 接入语音边沿与串口时序采集，第 60 次 git `e42e984c8bd391ca67d53334ce275387a98fc5fc` 接入有界事件 FIFO。主机 Bash/PowerShell 入口均通过 28 组 C 和 66 项 Python 单测，Keil 0 错误、608 警告。应用 HEX 地址范围 `0x08000000..0x0801FEB7`，SHA-256 `E76C55CDF417CDBB8BA2FA8343E8F48BB3EA56021D5844AE5B7DEFFAFB44C97E`。本地候选未烧录。正式实测前需验证 Broker 事件主题 ACL 和网页仓配套版本。
+
+- 2026-12-02 EC200U Batch 1：第 56 次 git `b9ce5056567b9b8595e3e5ca82d684a9e50bad06` 新增 net_diag 解析及主机测试。第 57 次 git `7cdf0a8708405c267fdbbb684f9802eb4b26a39f` 接入 AppNet 快照、串行诊断、重连打点与采集脚本。随后接入 LCD 诊断页与渲染测试。两种主机入口各通过 27 组 C、66 项 Python 单测及 LED 入口检查和 MicroPython 语法检查。Keil AC6 V6.16 Rebuild 0 错误、607 警告；未烧录。复测用 130 s 射频断开，历史恢复 62.729 s 与本机 `[NET_TL]` 的尝试内用时分别比较。
 
 - 2026-11-30：按用户要求整理并上传完整模块接线与板间连接（PR #50），核对main源码和ST孔位，纠正旧TIM5/I2C频率表述，保留未知电压、模块脚序与试验窗户边界。
 

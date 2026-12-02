@@ -94,9 +94,17 @@ bool LcdView_RenderDashboard(uint8_t *pixels,size_t size,bool linked,bool valid,
     if(air) (void)snprintf(line,sizeof line,"ECO2:%u  TVOC:%u",(unsigned)env->eco2_ppm,(unsigned)env->tvoc_ppb);
     else (void)snprintf(line,sizeof line,"ECO2:--  TVOC:--");
     text(pixels,4,87,line,1,air_color);
-    if(env && env->lux_valid) (void)snprintf(line,sizeof line,"LUX: %lu",(unsigned long)(env->lux_x100/100U));
-    else (void)snprintf(line,sizeof line,"LUX: --");
-    text(pixels,4,97,line,2,env && env->lux_valid?0xffff:0xfd20);
+    const bool adc_light=env && env->light_valid;
+    const bool lux_fallback=!adc_light && env && env->lux_valid;
+    if(adc_light) {
+        const unsigned pct=(unsigned)(((uint32_t)env->light_raw16*100U+32767U)/65535U);
+        (void)snprintf(line,sizeof line,"LIGHT: %u%%",pct);
+    } else if(lux_fallback) {
+        (void)snprintf(line,sizeof line,"LUX: %lu",(unsigned long)(env->lux_x100/100U));
+    } else {
+        (void)snprintf(line,sizeof line,"LIGHT: --");
+    }
+    text(pixels,4,97,line,2,(adc_light || lux_fallback)?0xffff:0xfd20);
     if(system_mode[0]) {
         for(unsigned x=0;x<LCD_VIEW_WIDTH;++x) {
             size_t at=((size_t)114U*LCD_VIEW_WIDTH+x)*2U;
@@ -110,6 +118,41 @@ bool LcdView_RenderDashboard(uint8_t *pixels,size_t size,bool linked,bool valid,
             short_mode,(unsigned)system_fan,system_led?"1":"0",system_muted?"MUTE":"TTS ");
         text(pixels,4,118,line,1,mode_color);
     }
+    return true;
+}
+
+/* --- Render the standalone 4G page using the existing uppercase glyphs --- */
+bool LcdView_RenderNetDiag(uint8_t *pixels,size_t size,const NetDiagSnapshot *diag,uint32_t now) {
+    if(!pixels || size<LCD_VIEW_BYTES) return false;
+    memset(pixels,0,LCD_VIEW_BYTES);
+    text(pixels,4U,2U,"4G DIAG",2U,0x07FFU);
+
+    /* The network stage uses underscores in logs; LCD glyphs use spaces. */
+    char line[24];
+    (void)snprintf(line,sizeof line,"%.12s",network_state);
+    for(char *letter=line;*letter;++letter) {
+        if(*letter=='_') *letter=' ';
+    }
+    text(pixels,4U,20U,line,1U,0xFD20U);
+
+    if(diag->signal_valid) (void)snprintf(line,sizeof line,"SIG: %dDBM",(int)diag->rsrp_dbm);
+    else if(diag->csq_rssi<=31U) (void)snprintf(line,sizeof line,"SIG: CSQ %u",(unsigned)diag->csq_rssi);
+    else (void)snprintf(line,sizeof line,"SIG: --");
+    text(pixels,4U,33U,line,2U,0xFFFFU);
+
+    /* LTE can stay registered after MQTT disconnects, so render their states independently. */
+    text(pixels,4U,51U,diag->lte_registered?"LTE: REG":"LTE: NO REG",2U,diag->lte_registered?0x07E0U:0xFD20U);
+    const char *mqtt=diag->mqtt_connected?"MQTT: UP":diag->mqtt_reconnecting?"MQTT: RETRY":"MQTT: DOWN";
+    text(pixels,4U,69U,mqtt,2U,diag->mqtt_connected?0x07E0U:0xFD20U);
+
+    /* Unsigned subtraction keeps the age valid across a tick wrap. Use small type for long gaps. */
+    if(diag->has_puback) (void)snprintf(line,sizeof line,"PUB: %luS AGO",(unsigned long)((now-diag->last_puback_tick)/1000U));
+    else (void)snprintf(line,sizeof line,"PUB: NONE");
+    text(pixels,4U,87U,line,strlen(line)<=13U?2U:1U,0xFFFFU);
+    const char *upload=diag->upload==NET_UPLOAD_OK?"UPLOAD OK":diag->upload==NET_UPLOAD_FAIL?"UPLOAD FAIL":
+        diag->upload==NET_UPLOAD_WAIT?"UPLOAD WAIT":"UP: UPLOAD";
+    text(pixels,4U,105U,upload,1U,0xFFFFU);
+    text(pixels,4U,118U,"L/R: PAGE   OK: MENU",1U,0xFFFFU);
     return true;
 }
 

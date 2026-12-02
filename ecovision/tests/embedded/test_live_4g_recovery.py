@@ -71,6 +71,19 @@ def main():
                         if match: record('VISION', seq=int(match[1]), valid=int(match[2]))
                     elif line.startswith('[ENV]'): record('ENV', text=line[:250])
                     elif line.startswith('[NET] PUBACK seq='): record('PUBACK', text=line[:250])
+                    # Only accept fixed milestones and numeric time, never raw modem replies.
+                    elif re.fullmatch(r'\[NET_TL\] reason=(BOOT|RECONNECT) '
+                                      r'event=(LTE_REG|MQTT_CONN|FIRST_PUBACK|FIRST_CMD_APPLIED) '
+                                      r'dt_ms=[0-9]{1,10}', line):
+                        record('NET_TL', text=line); print(line, flush=True)
+                    elif re.fullmatch(r'\[TTS_TL\] event=(?:START|END) clip=\d+ tick_ms=\d+ '
+                                      r'(?:tag=[A-Z_]+|elapsed_ms=\d+ reason=[A-Z_]+)', line):
+                        record('TTS_TL', text=line); print(line, flush=True)
+                    elif re.fullmatch(r'\[NET_LAT\] kind=(?:TELEMETRY|APPLIED) tick_ms=\d+ total_ms=\d+'
+                                      r'(?: pub_ms=\d+ tts_rx=\d+)? tts_tx=\d+', line):
+                        record('NET_LAT', text=line)
+                    elif re.fullmatch(r'\[NET_EVENT\] (?:retry|PUBACK) seq=\d+(?: dropped=\d+)?', line):
+                        record('NET_EVENT', text=line); print(line, flush=True)
                     elif line.startswith('EcoVision F413ZH'): record('BOOT', text=line[:250])
                     elif line.startswith(('[NET] state=', '[NET] stage=', '[HEALTH]')):
                         record('NET', text=line[:250]); print(line[:250], flush=True)

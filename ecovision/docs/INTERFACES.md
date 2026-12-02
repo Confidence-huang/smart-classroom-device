@@ -39,7 +39,12 @@ seq为uint32，第一帧可为0；后续`delta=(new-old) mod 2^32`，仅0<delta<
 | ecovision/{device_id}/telemetry | STM32经EC200U→云端 | 1 | false |
 | ecovision/{device_id}/cmd | 云端授权服务→终端 | 1 | false，收到保留命令拒绝 |
 | ecovision/{device_id}/ack | 终端→云端 | 1 | false |
+| ecovision/{device_id}/events | 终端→云端（断网历史补报） | 1 | false |
 | ecovision/{device_id}/status | 终端/其遗嘱→云端 | 1 | true |
+
+设备从已在线转入退避时开始记录，直到恢复后的首条正式遥测收到 PUBACK。24 条 RAM 队列保留先收到的事件，满时丢弃新事件并增加本次开机的累计 `dropped_total`。一次实时遥测确认最多开放一条补报机会，事件凭对应的消息 ID 和 PUBACK 出队。
+
+补报版本 `1.0.0`，身份为 `device_id`、`boot_id`、`seq`。原始 `uptime_ms` 始终记录，可信 UTC 通过 `ts_utc`（秒）和 `time_valid: true` 提供，未校时或时间锚点过期时为 `null/false`。允许 `B1_LOCK`、`B1_UNLOCK`、`SENSOR_FAULT`、`SENSOR_RECOVER` 和 `LOCAL_OUTPUT_CHANGE`。故障记录带 `sensor`（AHT20 或 K230），输出变化带实写成功的 `fan_level` 与 `led_out`。
 
 device_id为`[a-z0-9][a-z0-9_-]{0,31}`，例如ev001；载荷device_id必须匹配主题与凭据ACL。设备仅能发布自己的上行并订阅自己的cmd；云端服务可发白名单设备cmd。浏览器不持有Broker管理员凭据。role不从消息自报，鉴权由服务与Broker ACL提供。
 
@@ -51,7 +56,7 @@ device_id为`[a-z0-9][a-z0-9_-]{0,31}`，例如ev001；载荷device_id必须匹�
 
 人数0..20（验收0..5）；温度摄氏度-40..85；湿度%RH 0..100。无效感知值一律null并valid=false，不能写0冒充有效；UART无效占位0在STM32转换为null。age_ms为距最近有效样本的本地毫秒数，从未有效为null。vision_valid=true必须age<5000，temp_valid=true必须age<10000；湿度有效性由模块采样确认，无温湿度模块时两者均无效。UNKNOWN不得等同无人。
 
-fan_out/led_out为0/1电气驱动逻辑，不证明机械旋转。hold_remaining_s为整数0..300，非REMOTE必须0。time_valid必须与ts是否为null一致。faults枚举：VISION_FAULT、SENSOR_FAULT、NET_OFFLINE；断网本地快照使用OFFLINE及NET_OFFLINE，不能伪称当时成功发到Broker。本期不要求补传离线时序，重连先发当前状态；ACK/最近状态缓存在RAM最多32条，溢出先丢最旧，保留计错日志，不持久化旧命令。
+fan_out/led_out为0/1电气驱动逻辑，不证明机械旋转。hold_remaining_s为整数0..300，非REMOTE必须0。time_valid必须与ts是否为null一致。faults枚举：VISION_FAULT、SENSOR_FAULT、NET_OFFLINE；断网本地快照使用OFFLINE及NET_OFFLINE，不能伪称当时成功发到Broker。重连先发当前遥测，随后可通过 events 主题补报断网事件。ACK/最近状态缓存在RAM最多32条，溢出先丢最旧，保留计错日志，不持久化旧命令。
 
 ## 5. 命令校验与幂等
 
@@ -86,3 +91,19 @@ ack.schema.json字段：v/device_id/boot_id/cmd_id/status/reason/received_at/upt
 EC200U 的串口消息无法辨认 RETAIN 标志。终端的订阅时间与 TTL 用于新鲜度检查。生产 Broker 必须限制控制账号仅能向授权设备发布非保留 cmd，并限制设备订阅自己的 cmd、发布自己的 ack。核对默认及通配规则，确认它们未额外允许保留发布。
 
 启用远控前，暂停目标设备的远控接入。在 Broker 的保留消息管理中核对准确的 cmd 主题。管理员可删除发现的遗留 cmd 条目，保留 status 遗嘱。随后用独立 MQTT 3.1.1 客户端，以设备权限和 clean session 核对首次订阅及同 ID 断线重连。两次都需要 SUBACK QoS 1，且未收到保留消息。保留发布的拒绝测试使用独立测试主题或隔离 Broker。若授权或保留状态无法确认，私有配置保持远控关闭。
+
+## 9. EC200U HTTPS 诊断上传
+
+在 LCD 推摇杆左或右到 `4G DIAG`，再向上推一次。页面先显示 `UPLOAD WAIT`。仅在有移动数据、可信时间、空闲 AT 串口且 MQTT 和语音均无在途操作时，网络任务向 `POST /api/device/diag-report` 发起 HTTPS 请求。云端确认后显示 `UPLOAD OK`，配置、证书、移动数据或请求失败时显示 `UPLOAD FAIL`。4G 射频关闭时等待恢复。若 LTE 和 PDP 可用，MQTT 掉线期间也可以上传。
+
+### 每台设备的配置
+
+1. 在云端私有配置为当前设备登记独立 token，域名需由 HTTPS 反代转发到控制服务。设备和云端私下使用同一个 token。
+2. 在独立的私有 JSON 中填写 `host`（仅 DNS 名）和 `token`。执行 `provision_network.py --diag-settings <私有JSON绝对路径>`。结合当前设备的 `--legacy-compat`、`--remote-control`、`--fan-levels-v11` 选择，保持原有 MQTT 功能。输出 `network-config-diag.bin`，包含从 `0x08160000` 开始的原格式记录和位于 `0x08161800` 的 HTTPS 记录。先回读并备份原私有区，单独核对私有区写入与回读。普通应用 HEX 仅覆盖应用区，旧设备私有配置可继续启动原 MQTT 链路。
+3. 将能验证目标域名的 CA PEM 安装到 EC200U 的 `UFS:ev-http-ca.pem`。HTTPS 使用 TLS 1.2 和独立的 SSL context 1，验证证书、目标主机名和有效期。正式域名证书更新后复核信任链。[移远 EC200U HTTP(S) 应用手册](https://quectel.com/content/uploads/2024/05/Quectel_EC200UEG91xUEG915G_Series_HTTPS_Application_Note_V1.3.pdf)
+
+### 版本与实板验收
+
+上传报告包含当前启动复位原因、AHT20 失败取样累计数、K230 协议错误累计数及最近八条启动或重连里程碑。`config_version` 表示当前生效值，`config_seen_version` 记录本次开机已尝试的最高版本。上传响应可携带更高版本的 `log_level` 与 `diag_interval_s`。`quiet` 减少遥测与命令详细耗时日志，基础 PUBACK 和里程碑继续记录。有效采样间隔为 12–120 秒。新配置在 RAM 试用，诊断采样失败或超时后恢复上一份有效配置，重启从默认参数开始。
+
+先核对正常 LTE/MQTT 下上传一次，检查网页「设备上传诊断」及 LCD 回显。再在受控台架只中断 MQTT，保持 LTE/PDP 可用，向上推并核对云端收到同一启动 ID 的报告。传入更高版本和合法间隔后再次上传，核对当前版本。模拟采样失败时复核最高尝试版本与实际生效版本，重复发送同一失败版本时核对板端仍使用上一份。最后检查遥测与本地控制恢复。
