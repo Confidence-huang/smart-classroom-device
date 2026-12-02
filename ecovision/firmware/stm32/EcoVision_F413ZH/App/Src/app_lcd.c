@@ -14,7 +14,9 @@ static SPI_HandleTypeDef spi;
 static uint8_t framebuffer[LCD_VIEW_BYTES];
 static bool ready,has_drawn;
 static uint32_t last_frame_hash;
-static bool menu_open;
+typedef enum { DASHBOARD, CONTROLS, NET_DIAG } LcdPage;
+static LcdPage page,return_page;       /* Closing the menu returns to the page that opened it. */
+static NetDiagSnapshot net_diag;     /* Only the LCD task writes its copy. */
 static LcdControlRow selected;
 static bool panel_busy; /* A second setting cannot overwrite one still applying. */
 static const ControlPanelItem control_items[] = {
@@ -45,7 +47,7 @@ static bool command(uint8_t cmd,const uint8_t *data,uint16_t count) {
 }
 bool AppLcd_Init(void) {
     ready=false;has_drawn=false;last_frame_hash=0U;
-    menu_open=false;selected=LCD_CONTROL_MODE;panel_busy=false;
+    page=DASHBOARD;return_page=DASHBOARD;selected=LCD_CONTROL_MODE;panel_busy=false;
     __HAL_RCC_GPIOA_CLK_ENABLE();__HAL_RCC_GPIOD_CLK_ENABLE();__HAL_RCC_GPIOF_CLK_ENABLE();
     __HAL_RCC_SPI1_CLK_ENABLE();
     HAL_GPIO_WritePin(GPIOD,GPIO_PIN_14,GPIO_PIN_SET);
@@ -85,14 +87,24 @@ bool AppLcd_Init(void) {
 /* Handle page navigation here. The actuator task owns every change to hardware outputs. */
 bool AppLcd_NeedsRefresh(uint32_t elapsed_ms) {
     const NavKey key = AppNav_Take();
-    if (key == NAV_NONE) return elapsed_ms >= (menu_open ? 150U : 1000U);
+    if (key == NAV_NONE) return elapsed_ms >= (page == CONTROLS ? 150U : 1000U);
     if (key == NAV_CENTER) {
         panel_busy = false;
-        if (menu_open && selected == LCD_CONTROL_IMU) (void)AppEnvironment_RecalibrateImu();
-        else menu_open = !menu_open;
+        if (page != CONTROLS) {
+            return_page = page;
+            page = CONTROLS;
+        } else if (selected == LCD_CONTROL_IMU) {
+            (void)AppEnvironment_RecalibrateImu();  /* The IMU row still uses CENTER to recalibrate. */
+        } else {
+            page = return_page;
+        }
         return true;
     }
-    if (!menu_open) return false;
+    if (page != CONTROLS) {
+        if (key != NAV_LEFT && key != NAV_RIGHT) return false;
+        page = page == DASHBOARD ? NET_DIAG : DASHBOARD;
+        return true;
+    }
     if (key == NAV_UP || key == NAV_DOWN) {
         panel_busy = false;
         const unsigned step = key == NAV_UP ? LCD_CONTROL_ROWS - 1U : 1U;
@@ -145,21 +157,28 @@ static bool show_controls(const ControlOutput *ctrl, const EnvironmentSnapshot *
 }
 
 bool AppLcd_Show(bool linked,bool valid,uint8_t count,uint32_t seq) {
-    LcdView_SetNetworkState(AppNet_State());
-    ControlOutput ctrl;
-    ControlPanelResult result = CONTROL_PANEL_IDLE;
-    if (menu_open && selected < LCD_CONTROL_VOICE) {
-        result = AppControl_GetPanelResult(control_items[selected], &ctrl);
-    } else {
-        AppControl_GetSnapshot(&ctrl);
-    }
-    const bool muted=AppTts_IsMuted();
-    LcdView_SetSystemState(Control_ModeName(ctrl.mode),ctrl.fan_level,ctrl.led,muted);
-    EnvironmentSnapshot env;
-    AppEnvironment_GetSnapshot(&env);
     if(!ready) return false;
-    const bool rendered = menu_open ? show_controls(&ctrl, &env, muted, result) :
-        LcdView_RenderDashboard(framebuffer,sizeof framebuffer,linked,valid,count,seq,&env);
+    LcdView_SetNetworkState(AppNet_State());
+    bool rendered;
+    if (page == NET_DIAG) {
+        /* Reads no modem UART and leaves all control/menu interactions in their own page. */
+        AppNet_GetDiag(&net_diag);
+        rendered = LcdView_RenderNetDiag(framebuffer,sizeof framebuffer,&net_diag,HAL_GetTick());
+    } else {
+        ControlOutput ctrl;
+        ControlPanelResult result = CONTROL_PANEL_IDLE;
+        if (page == CONTROLS && selected < LCD_CONTROL_VOICE) {
+            result = AppControl_GetPanelResult(control_items[selected], &ctrl);
+        } else {
+            AppControl_GetSnapshot(&ctrl);
+        }
+        const bool muted=AppTts_IsMuted();
+        LcdView_SetSystemState(Control_ModeName(ctrl.mode),ctrl.fan_level,ctrl.led,muted);
+        EnvironmentSnapshot env;
+        AppEnvironment_GetSnapshot(&env);
+        rendered = page == CONTROLS ? show_controls(&ctrl, &env, muted, result) :
+            LcdView_RenderDashboard(framebuffer,sizeof framebuffer,linked,valid,count,seq,&env);
+    }
     if(!rendered) return false;
     uint32_t frame_hash=hash_frame(framebuffer,sizeof framebuffer);
     if(has_drawn && frame_hash==last_frame_hash) return true;

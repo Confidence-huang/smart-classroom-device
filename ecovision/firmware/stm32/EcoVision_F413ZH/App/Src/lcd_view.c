@@ -113,6 +113,38 @@ bool LcdView_RenderDashboard(uint8_t *pixels,size_t size,bool linked,bool valid,
     return true;
 }
 
+/* --- Render the standalone 4G page using the existing uppercase glyphs --- */
+bool LcdView_RenderNetDiag(uint8_t *pixels,size_t size,const NetDiagSnapshot *diag,uint32_t now) {
+    if(!pixels || size<LCD_VIEW_BYTES) return false;
+    memset(pixels,0,LCD_VIEW_BYTES);
+    text(pixels,4U,2U,"4G DIAG",2U,0x07FFU);
+
+    /* The network stage uses underscores in logs; LCD glyphs use spaces. */
+    char line[24];
+    (void)snprintf(line,sizeof line,"%.12s",network_state);
+    for(char *letter=line;*letter;++letter) {
+        if(*letter=='_') *letter=' ';
+    }
+    text(pixels,4U,20U,line,1U,0xFD20U);
+
+    if(diag->signal_valid) (void)snprintf(line,sizeof line,"SIG: %dDBM",(int)diag->rsrp_dbm);
+    else if(diag->csq_rssi<=31U) (void)snprintf(line,sizeof line,"SIG: CSQ %u",(unsigned)diag->csq_rssi);
+    else (void)snprintf(line,sizeof line,"SIG: --");
+    text(pixels,4U,33U,line,2U,0xFFFFU);
+
+    /* LTE can stay registered after MQTT disconnects, so render their states independently. */
+    text(pixels,4U,51U,diag->lte_registered?"LTE: REG":"LTE: NO REG",2U,diag->lte_registered?0x07E0U:0xFD20U);
+    const char *mqtt=diag->mqtt_connected?"MQTT: UP":diag->mqtt_reconnecting?"MQTT: RETRY":"MQTT: DOWN";
+    text(pixels,4U,69U,mqtt,2U,diag->mqtt_connected?0x07E0U:0xFD20U);
+
+    /* Unsigned subtraction keeps the age valid across a tick wrap. Use small type for long gaps. */
+    if(diag->has_puback) (void)snprintf(line,sizeof line,"PUB: %luS AGO",(unsigned long)((now-diag->last_puback_tick)/1000U));
+    else (void)snprintf(line,sizeof line,"PUB: NONE");
+    text(pixels,4U,87U,line,strlen(line)<=13U?2U:1U,0xFFFFU);
+    text(pixels,4U,118U,"L/R: PAGE   OK: MENU",1U,0xFFFFU);
+    return true;
+}
+
 /* The six menu rows fit on the existing 160 x 128 screen without scrolling. */
 bool LcdView_RenderControls(uint8_t *pixels, size_t size, LcdControlRow selected,
                             const char *const values[LCD_CONTROL_ROWS], const char *status)

@@ -31,6 +31,45 @@ static void assert_focus(unsigned focused, const char *const values[LCD_CONTROL_
     }
     assert(label && value); /* Foreground must be inverted in both columns. */
 }
+
+/* --- Cover each diagnostic row, the fallback display, and uptime wrap --- */
+static void assert_diag(void) {
+    NetDiagSnapshot diag={.csq_rssi=NET_DIAG_CSQ_UNKNOWN};
+    assert(!LcdView_RenderNetDiag(guarded+1,LCD_VIEW_BYTES-1,&diag,0U));
+    LcdView_SetNetworkState("AT_WAIT");
+    assert(LcdView_RenderNetDiag(guarded+1,LCD_VIEW_BYTES,&diag,0U));
+    assert(pixel(4U,9U)==0x07FFU);    /* Lead glyph of the title at scale 2. */
+    assert(pixel(4U,21U)==0xFD20U);   /* Stage abbreviation at scale 1. */
+    assert(pixel(4U,35U)==0xFFFFU && pixel(4U,51U)==0xFD20U);
+    assert(pixel(4U,69U)==0xFD20U && pixel(4U,87U)==0xFFFFU);
+    assert(pixel(4U,118U)==0xFFFFU);  /* Footer stays inside the final seven rows. */
+    memcpy(previous,guarded+1,LCD_VIEW_BYTES);
+
+    diag.csq_rssi=20U;
+    assert(LcdView_RenderNetDiag(guarded+1,LCD_VIEW_BYTES,&diag,0U));
+    const size_t signal_offset=33U*LCD_VIEW_WIDTH*2U;
+    const size_t signal_bytes=14U*LCD_VIEW_WIDTH*2U;
+    assert(memcmp(previous+signal_offset,guarded+1+signal_offset,signal_bytes)!=0);
+    memcpy(previous,guarded+1,LCD_VIEW_BYTES);
+
+    diag.signal_valid=true;diag.rsrp_dbm=-98;diag.lte_registered=true;
+    diag.mqtt_connected=true;diag.has_puback=true;diag.last_puback_tick=UINT32_MAX-499U;
+    assert(LcdView_RenderNetDiag(guarded+1,LCD_VIEW_BYTES,&diag,17500U));
+    assert(memcmp(previous+signal_offset,guarded+1+signal_offset,signal_bytes)!=0);
+    assert(pixel(4U,51U)==0x07E0U && pixel(4U,69U)==0x07E0U);
+    memcpy(previous,guarded+1,LCD_VIEW_BYTES);
+    diag.last_puback_tick=0U;
+    assert(LcdView_RenderNetDiag(guarded+1,LCD_VIEW_BYTES,&diag,18000U));
+    assert(memcmp(previous,guarded+1,LCD_VIEW_BYTES)==0); /* Both ages are exactly 18 seconds. */
+    assert(LcdView_RenderNetDiag(guarded+1,LCD_VIEW_BYTES,&diag,UINT32_MAX));
+    assert(memcmp(previous,guarded+1,LCD_VIEW_BYTES)!=0);
+
+    diag.mqtt_connected=false;diag.mqtt_reconnecting=true;
+    assert(LcdView_RenderNetDiag(guarded+1,LCD_VIEW_BYTES,&diag,20000U));
+    assert(pixel(4U,51U)==0x07E0U && pixel(4U,69U)==0xFD20U);
+    assert(guarded[0]==0xA5 && guarded[LCD_VIEW_BYTES+1]==0xA5);
+}
+
 int main(void) {
     EnvironmentSnapshot env={0};
     memset(guarded,0xA5,sizeof guarded);
@@ -99,5 +138,7 @@ int main(void) {
     for (unsigned row = 0U; row < LCD_CONTROL_ROWS; ++row) assert_focus(row, values);
     assert(guarded[0]==0xA5 && guarded[LCD_VIEW_BYTES+1]==0xA5);
     puts("PASS: six-row LCD menu keeps glyphs in bounds and moves the highlighted row");
+    assert_diag();
+    puts("PASS: 4G DIAG rows, LTE and CSQ signal, MQTT retry, PUBACK age and framebuffer bounds");
     return 0;
 }
