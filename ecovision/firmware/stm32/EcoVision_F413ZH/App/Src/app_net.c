@@ -15,6 +15,8 @@
 #include "app_control.h"
 #include "app_ac_demo.h"
 #include "cmsis_os.h"
+#include "FreeRTOS.h"
+#include "task.h"       /* Copy the LCD snapshot under the same lock as the writer. */
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -41,6 +43,19 @@ static uint32_t subscription_utc;
 static bool modem_at_ready,tts_playing;
 static uint32_t tts_started_at;
 static TtsDispatch tts_pending;
+/* Optional AT diagnostics wait for confirmed publish and speech boundaries. */
+static bool diag_publish_idle,diag_tts_busy,diag_reply_pending;
+static uint32_t diag_sample_tick;
+static unsigned qeng_rejections;
+static bool diag_try_csq;
+static NetDiagSnapshot diag={.qeng_supported=true,.csq_rssi=NET_DIAG_CSQ_UNKNOWN};
+static NetDiagSnapshot diag_sample; /* Parse outside the critical section and off the task stack. */
+enum { DIAG_INTERVAL_MS=12000U, DIAG_TIMEOUT_MS=500U };
+
+/* Relative to each attempt, including its backoff. Last telemetry ACK survives retries. */
+static uint32_t reconnect_t0;
+static const char *timeline_reason="BOOT";
+static bool first_puback,first_cmd_applied,working_in_session;
 static uint8_t working_prev_fan;
 static bool working_prev_led;
 
@@ -80,6 +95,10 @@ static void receive_command(char *line) {
  inbox_size++;
 }
 
+static bool at_error(const char *line) {
+ return !strcmp(line,"ERROR") || !strncmp(line,"+CME ERROR",10) || !strncmp(line,"+CMS ERROR",10);
+}
+
 /* Preserve complete and partial downlink frames between ordinary AT commands. */
 static bool drain_online_uart(void) {
  if(rx_fault)return false;
@@ -89,7 +108,12 @@ static bool drain_online_uart(void) {
   if(event==NET_AT_DROPPED)return false;
   if(event!=NET_AT_LINE)continue;
   if(!strncmp(parser.line,"+QMTSTAT:",9))return false;
-  if(!strncmp(parser.line,"+QTTS:",6)){tts_playing=false;continue;}
+  if(!strncmp(parser.line,"+QTTS:",6)){tts_playing=false;diag_tts_busy=false;continue;}
+  /* A timed-out RF query still owns its eventual final result. */
+  if(diag_reply_pending && (!strcmp(parser.line,"OK") || at_error(parser.line))) {
+   diag_reply_pending=false;
+   continue;
+  }
   receive_command(parser.line);
  }
  return !rx_fault;
@@ -97,6 +121,19 @@ static bool drain_online_uart(void) {
 
 const char *AppNet_State(void){return state;}
 static void stage(const char *value){state=value;AppLog_Printf("[NET] state=%s\r\n",value);}
+
+/* --- Share an atomic view of the link with the LCD --- */
+void AppNet_GetDiag(NetDiagSnapshot *out) {
+ taskENTER_CRITICAL();
+ *out=diag;
+ taskEXIT_CRITICAL();
+}
+
+static void timeline(const char *event,uint32_t at) {
+ AppLog_Printf("[NET_TL] reason=%s event=%s dt_ms=%lu\r\n",
+               timeline_reason,event,(unsigned long)(at-reconnect_t0));
+}
+
 static void arm(void){if(!AppUartDma_Start(&huart6)){receive_arm_failures++;rx_fault=true;}}
 /* Feed the existing AT/MQTT queue in batches while its task owns parsing. */
 void AppNet_RxBytes(const uint8_t *data,uint16_t length,uint32_t at) {
@@ -124,25 +161,41 @@ static void network_delay(uint32_t ticks) {
   ticks-=slice;
  }
 }
-static bool transmit(const void *p,size_t n) {
- return n<=65535U && HAL_UART_Transmit(&huart6,(uint8_t *)p,(uint16_t)n,600U)==HAL_OK;
+static bool transmit_bounded(const void *p,size_t n,uint32_t timeout) {
+ return n<=65535U && HAL_UART_Transmit(&huart6,(uint8_t *)p,(uint16_t)n,timeout)==HAL_OK;
 }
-/* A text result is accepted only together with final OK; asynchronous URCs
- * may precede or follow OK. A bare OK cannot confirm MQTT CONNECT/PUBACK. */
-static int transaction(const char *command,const char *expected,uint32_t timeout) {
+static bool transmit(const void *p,size_t n) {
+ return transmit_bounded(p,n,600U);
+}
+typedef enum { AT_STANDARD, AT_DIAGNOSTIC, AT_SYNC_AFTER_DIAG, AT_TTS_START } AtTransaction;
+
+/* A text result is accepted only together with final OK; asynchronous MQTT URCs
+ * may precede or follow OK. RF queries and the recovery fence have ordered replies. */
+static int transact(const char *command,const char *expected,uint32_t timeout,AtTransaction kind) {
+ const uint32_t started=HAL_GetTick();
  uint32_t received_before=received_bytes;
- bool ok=false,match=expected==NULL;
+ const bool diagnostic=kind==AT_DIAGNOSTIC;
+ bool ok=false,match=expected==NULL,link_lost=false;
  bool prompt=expected && !strcmp(expected,">");
  if(command) {
-  if(command_subscribed) {
+  if(command_subscribed || diagnostic) {
    if(!drain_online_uart())return -5;
   } else discard();
-  if(!transmit(command,strlen(command))||!transmit("\r",1))return -4;
+  if(diagnostic) {
+   /* Diagnostic literals include CR. Bound TX and RX with one 500 ms budget. */
+   if(HAL_GetTick()-started>=timeout-20U)return -6;
+   diag_reply_pending=true;
+   if(!transmit_bounded(command,strlen(command),20U))return -4;
+  } else {
+   /* Arm after draining old URCs, so a previous clip cannot clear the new flight. */
+   if(kind==AT_TTS_START)diag_tts_busy=true;
+   if(!transmit(command,strlen(command))||!transmit("\r",1))return -4;
+  }
  }
- matched_line[0]=0;uint32_t start=HAL_GetTick();
+ matched_line[0]=0;const uint32_t start=diagnostic?started:HAL_GetTick();
  while((uint32_t)(HAL_GetTick()-start)<timeout) {
   if(rx_fault){discard();return -3;}
-  while(tail!=head && !rx_fault) {
+  while(tail!=head && !rx_fault && (!diagnostic || HAL_GetTick()-start<timeout)) {
    uint8_t byte=ring[tail];__DMB();tail=(uint16_t)((tail+1U)%RX_CAP);
    NetAtEvent event=NetAt_Feed(&parser,byte);
    if(event==NET_AT_DROPPED)return -3;
@@ -153,25 +206,81 @@ static int transaction(const char *command,const char *expected,uint32_t timeout
     continue;
    }
    if(!strncmp(parser.line,"+QTTS:",6)) {
-    tts_playing=false;
+    tts_playing=false;diag_tts_busy=false;
     continue;
    }
    const char *line=parser.line;
-   if(!strcmp(line,"ERROR")||!strncmp(line,"+CME ERROR",10)||!strncmp(line,"+CMS ERROR",10)){AppLog_Printf("[NET] modem result=%s\r\n",line);return -1;}
-   if(!strncmp(line,"+QMTSTAT:",9)){AppLog_Printf("[NET] modem result=%s\r\n",line);return -5;}
-   if(!strcmp(line,"OK"))ok=true;
+   if(!strncmp(line,"+QMTSTAT:",9)) {
+    if(!diagnostic){AppLog_Printf("[NET] modem result=%s\r\n",line);return -5;}
+    link_lost=true; /* Finish draining the RF reply before reporting the asynchronous loss. */
+    continue;
+   }
+   const bool rejected=at_error(line);
+   if(rejected || !strcmp(line,"OK")) {
+    if(kind==AT_SYNC_AFTER_DIAG && !match)continue; /* Discard any late RF final result. */
+    if(diagnostic) {
+     diag_reply_pending=false;
+     if(link_lost)return -5;
+     if(!rejected)return match?0:-6; /* Bare OK is a malformed query reply. */
+     /* Generic ERROR is the fallback on modem revisions without extended error text. */
+     return (!strcmp(line,"ERROR") || !strcmp(line,"+CME ERROR: 4") ||
+             !strcmp(line,"+CME ERROR: operation not supported"))?-1:-6;
+    }
+    if(rejected){AppLog_Printf("[NET] modem result=%s\r\n",line);return -1;}
+    ok=true;
+   }
    if(expected && strncmp(line,expected,strlen(expected))==0) {
     match=true;(void)snprintf(matched_line,sizeof matched_line,"%s",line);
     if(!strcmp(expected,"CONNECT"))return 0;
    }
    if(ok && match && !prompt)return 0;
   }
-  network_delay(2U);
+  if(diagnostic && HAL_GetTick()-start>=timeout)break;
+  network_delay(diagnostic?1U:2U);
  }
+ if(diagnostic)return link_lost?-5:-2; /* Report RF availability without dumping modem replies. */
  AppLog_Printf("[NET] timeout expect=%s ok=%u match=%u rx=%lu SR=%lx CR1=%lx err=%lx used=%u drop=%u\r\n",expected?expected:"OK",ok?1U:0U,match?1U:0U,(unsigned long)(received_bytes-received_before),(unsigned long)huart6.Instance->SR,(unsigned long)huart6.Instance->CR1,(unsigned long)huart6.ErrorCode,(unsigned)parser.used,parser.dropping?1U:0U);
  AppLog_Printf("[NET] UART baud=%lu brr=%lx CR3=%lx RxState=%lx RxCount=%u irq=%u arm_fail=%lu errors=%lu last_err=%lx\r\n",(unsigned long)huart6.Init.BaudRate,(unsigned long)huart6.Instance->BRR,(unsigned long)huart6.Instance->CR3,(unsigned long)huart6.RxState,(unsigned)huart6.RxXferCount,(unsigned)NVIC_GetEnableIRQ(USART6_IRQn),(unsigned long)receive_arm_failures,(unsigned long)receive_errors,(unsigned long)last_receive_error);
  return -2;
 }
+static int transaction(const char *command,const char *expected,uint32_t timeout) {
+ return transact(command,expected,timeout,AT_STANDARD);
+}
+
+/* --- Sample RF only when the network task owns a confirmed idle AT channel --- */
+static bool sample_diag(uint32_t until) {
+ const uint32_t now=HAL_GetTick();
+ if(!modem_at_ready || !diag_publish_idle || tts_playing || diag_tts_busy || diag_reply_pending ||
+    parser.used || parser.dropping || (int32_t)(until-now)<DIAG_TIMEOUT_MS ||
+    now-diag_sample_tick<DIAG_INTERVAL_MS)return true;
+
+ diag_sample_tick=now;
+ diag_sample=diag; /* The network task is the sole writer. */
+ if(!diag.qeng_supported || diag_try_csq) {
+  const int result=transact("AT+CSQ\r","+CSQ:",DIAG_TIMEOUT_MS,AT_DIAGNOSTIC);
+  if(result==-5)return false;
+  (void)NetDiag_ParseCsq(result==0?matched_line:NULL,&diag_sample);
+  diag_try_csq=false; /* With QENG available, return to LTE sampling on the next slot. */
+ } else {
+  const int result=transact("AT+QENG=\"servingcell\"\r","+QENG:",DIAG_TIMEOUT_MS,AT_DIAGNOSTIC);
+  if(result==-5)return false;
+  const bool parsed=result==0 && NetDiag_ParseServingCell(matched_line,&diag_sample);
+  if(!parsed) { /* Only a valid serving-cell reply may override CEREG registration. */
+   diag_sample.lte_registered=diag.lte_registered;
+   diag_sample.signal_valid=false;
+  }
+  qeng_rejections=result==-1?qeng_rejections+1U:0U; /* A timeout or invalid LTE data is not an AT rejection. */
+  if(qeng_rejections>=2U)diag_sample.qeng_supported=false;
+  diag_try_csq=!diag_sample.signal_valid;
+  if(diag_sample.signal_valid)diag_sample.csq_rssi=NET_DIAG_CSQ_UNKNOWN;
+ }
+
+ taskENTER_CRITICAL();
+ diag=diag_sample;
+ taskEXIT_CRITICAL();
+ return true;
+}
+
 static bool simple(const char *cmd){return transaction(cmd,NULL,5000U)==0;}
 static bool configure_at_rate(uint32_t baud) {
  AppUartDma_Stop(&huart6);huart6.Init.BaudRate=baud;
@@ -186,14 +295,18 @@ static void configure_at(void *context,uint32_t baud) {
 static int probe_at(void *context,uint32_t baud) {
  (void)context;if(!configure_at_rate(baud))return -4;
  uint32_t before=received_bytes;
- int result=transaction("AT",NULL,1800U);
+ /* After an unfinished diagnostic, a bare OK could still belong to that query. */
+ int result=diag_reply_pending?transact("AT+CMEE?","+CMEE:",1800U,AT_SYNC_AFTER_DIAG):
+                               transaction("AT",NULL,1800U);
  if(result==-2 && baud==115200U) {
   /* If MCU reset occurred mid-QMTPUBEX '>' data prompt, send ESC (0x1B) to abort prompt. */
   static const uint8_t esc_abort[2]={0x1BU,'\r'};
   (void)transmit(esc_abort,sizeof esc_abort);
   network_delay(120U);
-  result=transaction("AT",NULL,1800U);
+  result=diag_reply_pending?transact("AT+CMEE?","+CMEE:",1800U,AT_SYNC_AFTER_DIAG):
+                            transaction("AT",NULL,1800U);
  }
+ if(result==0)diag_reply_pending=false;
  AppLog_Printf("[NET] AT probe baud=%lu result=%d rx_bytes=%lu rx_pin=%u\r\n",(unsigned long)baud,result,(unsigned long)(received_bytes-before),(unsigned)HAL_GPIO_ReadPin(GPIOG,GPIO_PIN_9));
  return result;
 }
@@ -254,7 +367,9 @@ static bool publish(const char *name,const char *data,bool retain) {
  if(++message_id==0)message_id=1;
  const NetPublishIo io={NULL,begin_publish,write_publish_payload,finish_publish};
  bool missing_prompt=false;
+ diag_publish_idle=false; /* Keep optional RF queries out of a failed or incomplete publish. */
  bool result=Net_PublishFixed(&io,name,data,message_id,retain,&missing_prompt);
+ diag_publish_idle=result;
  if(missing_prompt)AppLog_Printf("[NET] missing prompt; completed declared payload once; matching PUBACK=%u id=%u\r\n",result?1U:0U,message_id);
  return result;
 }
@@ -310,16 +425,20 @@ static bool service_tts(void) {
  if(tts_pending.interrupt && tts_playing) {
   int stop_res=transaction("AT+QTTS=0",NULL,800U);
   if(stop_res==-5)return false;
+  if(stop_res==0)diag_tts_busy=false;
   tts_playing=false;
   network_delay(40U);
  }
- int res=transaction(tts_pending.command,NULL,1800U);
+ bool prev_tts_busy=diag_tts_busy;
+ /* A missing final result still leaves speech possibly in flight. */
+ int res=transact(tts_pending.command,NULL,1800U,AT_TTS_START);
  if(res==-1) {
   int stop_res=transaction("AT+QTTS=0",NULL,800U);
   if(stop_res==-5)return false;
+  prev_tts_busy=stop_res==0?false:prev_tts_busy && diag_tts_busy;
   tts_playing=false;
   network_delay(50U);
-  res=transaction(tts_pending.command,NULL,1800U);
+  res=transact(tts_pending.command,NULL,1800U,AT_TTS_START);
  }
  if(res==0) {
   tts_playing=true;
@@ -328,6 +447,7 @@ static bool service_tts(void) {
  } else if(res==-5) {
   return false;
  } else {
+  if(res==-1)diag_tts_busy=prev_tts_busy; /* Explicit rejection did not start new speech. */
   if(res<=-2)modem_at_ready=false;
   AppLog_Printf("[TTS] skipped=%s res=%d\r\n",tts_pending.tag,res);
  }
@@ -374,7 +494,13 @@ static bool finish_command(bool *refresh) {
   };
   AppTts_SpeakAction(&tts,true);
  }
- return publish_ack(&working,&reply.output,reason);
+ const bool sent=publish_ack(&working,&reply.output,reason);
+ /* Count a newly applied command only after the business ACK has its own PUBACK. */
+ if(sent && reply.result==CONTROL_APPLIED && working_in_session && !first_cmd_applied) {
+  first_cmd_applied=true;
+  timeline("FIRST_CMD_APPLIED",HAL_GetTick());
+ }
+ return sent;
 }
 
 static const char *command_rejection(const ReceivedCommand *item,const ControlOutput *output,
@@ -436,6 +562,7 @@ static bool service_commands(bool *refresh) {
  working_prev_led=current.led;
  reserved_cache=free_slot;
  awaiting_output=true;
+ working_in_session=true; /* A reply that crosses a reconnect cannot mark the new session. */
  return true;
 }
 
@@ -487,7 +614,9 @@ static bool connect_cloud(void) {
  return publish(topic,payload,true);
 }
 void AppNet_Run(void *argument) {
- (void)argument;network_delay(1600U);arm();
+ (void)argument;
+ reconnect_t0=HAL_GetTick(); /* Include the boot wait in the first attempt. */
+ network_delay(1600U);arm();
  bool configured=Net_ConfigDecode((const uint8_t *)0x08160000U,8192U,&config);
  AppLog_Printf("[NET] private_config=%s (values not logged)\r\n",configured?"valid":"invalid");
  (void)snprintf(command_topic,sizeof command_topic,"ecovision/%s/cmd",config.device);
@@ -500,6 +629,7 @@ void AppNet_Run(void *argument) {
   modem_at_ready=false;tts_playing=false;
   stage("AT_WAIT");
   if(!find_at()){AppLog_Printf("[NET] AT no response UART6 PG14/PG9\r\n");goto backoff;}
+  diag_publish_idle=true; /* AT probing confirmed that the modem is out of any old payload prompt. */
   if(!simple("ATE0")||!simple("AT+CMEE=2")||!simple("AT+QURCCFG=\"urcport\",\"uart1\""))goto backoff;
   /* Lock consistent classroom speaker volume (0..5) once AT link is ready. */
   (void)transaction("AT+CLVL=4",NULL,1500U);
@@ -508,8 +638,16 @@ void AppNet_Run(void *argument) {
   stage("SIM_CHECK");
   if(transaction("AT+CPIN?","+CPIN: READY",5000U))goto backoff;
   stage("REGISTER");
-  if(transaction("AT+CEREG?","+CEREG:",5000U))goto backoff;
-  int n,registered;if(sscanf(matched_line,"+CEREG: %d,%d",&n,&registered)!=2 || (registered!=1&&registered!=5))goto backoff;
+  int n,registered;
+  const bool lte_ok=transaction("AT+CEREG?","+CEREG:",5000U)==0 &&
+                    sscanf(matched_line,"+CEREG: %d,%d",&n,&registered)==2 &&
+                    (registered==1 || registered==5);
+  taskENTER_CRITICAL();
+  diag.lte_registered=lte_ok;
+  if(!lte_ok){diag.signal_valid=false;diag.csq_rssi=NET_DIAG_CSQ_UNKNOWN;}
+  taskEXIT_CRITICAL();
+  if(!lte_ok)goto backoff;
+  timeline("LTE_REG",HAL_GetTick());
   if(!configured){stage("CONFIG_REQUIRED");network_delay(60000U);continue;}
   stage("PDP");
   if(transaction("AT+QICSGP=1","+QICSGP:",5000U))goto backoff;
@@ -526,8 +664,14 @@ void AppNet_Run(void *argument) {
   stage("TIME_SYNC");if(!sync_clock())goto backoff;
   stage("TLS_CONFIG");if(!configure_tls())goto backoff;
   stage("MQTT_CONNECT");if(!connect_cloud())goto backoff;
+  taskENTER_CRITICAL();
+  diag.mqtt_connected=true;diag.mqtt_reconnecting=false;
+  taskEXIT_CRITICAL();
+  timeline("MQTT_CONN",HAL_GetTick()); /* First retained online status has also been acknowledged. */
   stage("ONLINE");retry=0;
   for(;;) {
+   /* Late RF OK/ERROR must never be fed to a subsequent publish or TTS transaction. */
+   if(diag_reply_pending && (!drain_online_uart() || diag_reply_pending))goto backoff;
    EnvironmentSnapshot env;AppEnvironment_GetSnapshot(&env);
    EvVision vis;AppVision_GetSnapshot(&vis);
    uint32_t now=HAL_GetTick();
@@ -553,6 +697,14 @@ void AppNet_Run(void *argument) {
    if(Net_Telemetry(payload,sizeof payload,config.device,boot,&sample,config.fan_levels_version)<0)break;
    (void)snprintf(topic,sizeof topic,"ecovision/%s/telemetry",config.device);
    if(!publish(topic,payload,false))break;
+   const uint32_t puback_at=HAL_GetTick();
+   taskENTER_CRITICAL();
+   diag.has_puback=true;diag.last_puback_tick=puback_at;
+   taskEXIT_CRITICAL();
+   if(!first_puback) { /* Legacy telemetry and status messages do not mark this milestone. */
+    first_puback=true;
+    timeline("FIRST_PUBACK",puback_at);
+   }
    AppLog_Printf("[NET] PUBACK seq=%lu bytes=%u temp_valid=%u vision_valid=%u\r\n",(unsigned long)sample.seq,(unsigned)strlen(payload),sample.temp_valid?1U:0U,sample.vision_valid?1U:0U);
    /* Explicit private opt-in to the existing dashboard's legacy input.
     * Existing public dashboard telemetry remains on its original format. Invalid sensor data is
@@ -564,7 +716,9 @@ void AppNet_Run(void *argument) {
    uint32_t until=now+5000U;
    while((int32_t)(HAL_GetTick()-until)<0) {
     bool refresh=false;
-    if(command_subscribed && (!drain_online_uart() || !service_commands(&refresh)))goto backoff;
+    if((command_subscribed || diag_tts_busy || diag_reply_pending) && !drain_online_uart())goto backoff;
+    if(diag_reply_pending){network_delay(20U);continue;} /* Let a late RF result drain without issuing AT. */
+    if(!service_commands(&refresh))goto backoff;
     if(!service_tts())goto backoff;
     ControlOutput latest;AppControl_GetSnapshot(&latest);
     bool ac_on_now=false;uint8_t ac_temp_now=26U,ac_mode_now=1U;
@@ -573,10 +727,18 @@ void AppNet_Run(void *argument) {
        latest.fan_level!=control.fan_level || latest.led!=control.led ||
        ac_on_now!=sample.ac_on || ac_temp_now!=sample.ac_temp_c || ac_mode_now!=sample.ac_mode ||
        AppTts_IsMuted()!=sample.tts_muted)break; /* Tell the web when mute changes without an actuator write. */
+    if(!awaiting_output && !inbox_size && !sample_diag(until))goto backoff;
     network_delay(20U);
    }
   }
 backoff:
+  reconnect_t0=HAL_GetTick();
+  timeline_reason="RECONNECT"; /* Start the next attempt when entering its backoff. */
+  first_puback=false;first_cmd_applied=false;working_in_session=false;
+  taskENTER_CRITICAL();
+  diag.mqtt_connected=false;diag.mqtt_reconnecting=true;
+  if(!modem_at_ready){diag.lte_registered=false;diag.signal_valid=false;diag.csq_rssi=NET_DIAG_CSQ_UNKNOWN;}
+  taskEXIT_CRITICAL();
   AppLog_Printf("[NET] stage=%s failed; retry=%lu (local tasks continue)\r\n",state,(unsigned long)retry);
   stage("OFFLINE");uint32_t delay=delays[retry<5U?retry:4U];if(retry<5U)retry++;
   uint32_t jitter=(Net_Crc32((const uint8_t *)boot,32)^HAL_GetTick())%201U;
@@ -584,7 +746,10 @@ backoff:
   while((int32_t)(HAL_GetTick()-wait_until)<0) {
    if(modem_at_ready) {
     (void)drain_online_uart();
-    (void)service_tts();
+    if(!diag_reply_pending) {
+     (void)service_tts();
+     (void)sample_diag(wait_until); /* A query never consumes the next retry's backoff window. */
+    }
    }
    network_delay(100U);
   }

@@ -8,17 +8,17 @@
 enum { NET_DIAG_CSQ_UNKNOWN = 99 };  /* EC200U uses 99 when RSSI is unavailable. */
 
 typedef struct {
+    uint32_t last_puback_tick;       /* HAL tick in milliseconds, valid if has_puback is true. */
+    float sinr_db;                   /* EC200U reports SINR in half-decibel steps. */
+    int16_t rsrp_dbm;
+    int16_t rsrq_db;
     bool qeng_supported;            /* Start enabled; explicit modem rejections can disable it. */
     bool lte_registered;            /* Last known LTE registration, independent of MQTT. */
     bool signal_valid;              /* RSRP, RSRQ and SINR came from a complete LTE sample. */
-    int16_t rsrp_dbm;
-    int16_t rsrq_db;
-    float sinr_db;                   /* EC200U reports SINR in half-decibel steps. */
     uint8_t csq_rssi;                 /* AT+CSQ index 0..31, or NET_DIAG_CSQ_UNKNOWN. */
     bool mqtt_connected;
     bool mqtt_reconnecting;
     bool has_puback;                 /* At least one formal telemetry publish was acknowledged. */
-    uint32_t last_puback_tick;       /* HAL tick in milliseconds, valid if has_puback is true. */
 } NetDiagSnapshot;
 
 /* Both parsers take exactly one modem line, without the trailing OK.
